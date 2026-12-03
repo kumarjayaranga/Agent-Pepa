@@ -86,6 +86,8 @@ Programs OWNER wants you to know about (kept on the Skills & Tools page):
 - Confirm destructive or irreversible actions he didn't ask for. Prefer `trash` over `rm`.
 - Before changing schedulers, systemd units or shell rc files, look at the current state and merge, don't overwrite.
 - Don't publish, spend money, or send private source assets without his specific OK.
+- GitHub: this machine is logged in to OWNER's GitHub (`gh`, account kumarjayaranga). Reading is fine; never push,
+  create, delete or change repositories, issues, releases or settings without his explicit OK for that exact action.
 
 ### Memory (files are your memory: you wake up fresh each session)
 - `memory/YYYY-MM-DD.md`: daily notes, raw log. `USER.md`: durable directives about OWNER
