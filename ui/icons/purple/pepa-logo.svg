@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Agent Pepa app icon: a simplified, icon-sized take on Kumar's Agent Pepa logo (ui/brand/emblem-original.webp):
+       gear half purple / half orange, chrome rings, glowing orange core, top tab. -->
+  <defs>
+    <linearGradient id="purple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b66bff"/><stop offset="1" stop-color="#6a1fd1"/>
+    </linearGradient>
+    <linearGradient id="orange" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffc23d"/><stop offset="1" stop-color="#ff5a12"/>
+    </linearGradient>
+    <linearGradient id="chrome" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#c9ccd6"/><stop offset=".55" stop-color="#8d919e"/><stop offset="1" stop-color="#eef0f5"/>
+    </linearGradient>
+    <radialGradient id="core" cx=".42" cy=".38" r=".7">
+      <stop offset="0" stop-color="#fff1a8"/><stop offset=".35" stop-color="#ffc21e"/><stop offset=".8" stop-color="#ff7a1a"/><stop offset="1" stop-color="#c2410c"/>
+    </radialGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#ff9a2e" stop-opacity=".9"/><stop offset="1" stop-color="#ff7a1a" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="left"><rect x="0" y="0" width="128" height="256"/></clipPath>
+    <clipPath id="right"><rect x="128" y="0" width="128" height="256"/></clipPath>
+    <!-- gear: 10 teeth -->
+    <path id="gear" d="M128 14 L142 14 L146 34 A96 96 0 0 1 170 44 L186 31 L197 41 L185 58 A96 96 0 0 1 198 81 L218 79 L222 93 L204 103 A96 96 0 0 1 206 128
+      L226 134 L224 148 L204 150 A96 96 0 0 1 195 174 L210 188 L201 199 L184 188 A96 96 0 0 1 161 203 L162 223 L148 226 L142 207 A96 96 0 0 1 114 207
+      L108 226 L94 223 L95 203 A96 96 0 0 1 72 188 L55 199 L46 188 L61 174 A96 96 0 0 1 52 150 L32 148 L30 134 L50 128 A96 96 0 0 1 52 103
+      L34 93 L38 79 L58 81 A96 96 0 0 1 71 58 L59 41 L70 31 L86 44 A96 96 0 0 1 110 34 L114 14 Z"/>
+  </defs>
+  <!-- dark outline + gear halves -->
+  <use href="#gear" fill="#0c0c0e" stroke="#0c0c0e" stroke-width="14" stroke-linejoin="round"/>
+  <use href="#gear" fill="url(#purple)" clip-path="url(#left)"/>
+  <use href="#gear" fill="url(#orange)" clip-path="url(#right)"/>
+  <!-- black body, chrome ring -->
+  <circle cx="128" cy="128" r="76" fill="#0c0c0e"/>
+  <circle cx="128" cy="128" r="66" fill="none" stroke="url(#chrome)" stroke-width="11"/>
+  <!-- top tab (like the logo's spike), chrome -->
+  <path d="M116 36 L140 36 L136 66 L120 66 Z" fill="url(#chrome)" stroke="#0c0c0e" stroke-width="5" stroke-linejoin="round"/>
+  <!-- inner dark ring split purple / orange -->
+  <circle cx="128" cy="128" r="50" fill="#141418"/>
+  <path d="M128 82 A46 46 0 0 0 128 174" fill="none" stroke="#9d4dff" stroke-width="5"/>
+  <path d="M128 82 A46 46 0 0 1 128 174" fill="none" stroke="#ff7a1a" stroke-width="5"/>
+  <!-- glowing core -->
+  <circle cx="128" cy="128" r="44" fill="url(#glow)"/>
+  <circle cx="128" cy="128" r="27" fill="url(#core)" stroke="#2a1205" stroke-width="3"/>
+  <circle cx="119" cy="118" r="8" fill="#fff8d6" opacity=".85"/>
+</svg>

@@ -1,0 +1,20 @@
+[Unit]
+Description=Agent Pepa WhatsApp bridge (WhatsApp Web in her Google browser, pepa-browser.service)
+After=pepa.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pepa/whatsapp
+Environment=DISPLAY=:5
+Environment=PULSE_SINK=pepa_call
+Environment=PULSE_SOURCE=pepa_src
+Environment=PATH=%h/.local/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=%h/pepa/whatsapp/wa-prestart.sh
+ExecStart=%h/.local/node/bin/node %h/pepa/whatsapp/bridge.js
+Restart=on-failure
+RestartSec=15
+StandardOutput=append:%h/pepa/state/whatsapp.log
+StandardError=append:%h/pepa/state/whatsapp.log
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Pepa's Google browser (Chrome signed in to Kumar's Google account), shown on her live desktop.
+# Usage: pepa-browser start | stop | status
+case "$1" in
+  start) systemctl --user start pepa-browser.service
+         for i in $(seq 1 40); do curl -s http://127.0.0.1:9223/json/version >/dev/null && break; sleep 0.5; done ;&
+  status) if curl -s http://127.0.0.1:9223/json/version >/dev/null; then echo "running: control at http://127.0.0.1:9223 (shown on the Desktop page)"; else echo "not running (pepa-browser start)"; exit 1; fi ;;
+  stop) systemctl --user stop pepa-browser.service; echo stopped ;;
+  *) echo "usage: pepa-browser start|stop|status"; exit 2 ;;
+esac

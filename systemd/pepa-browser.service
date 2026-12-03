@@ -1,0 +1,14 @@
+[Unit]
+Description=Agent Pepa's Google browser (Chrome, Kumar's Google profile copy, also her WhatsApp) on display :5
+After=pepa.service
+
+[Service]
+Type=simple
+Environment=DISPLAY=:5
+Environment=PULSE_SINK=pepa_call
+Environment=PULSE_SOURCE=pepa_src
+ExecStart=%h/pepa/bin/pepa-browser-run.sh
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/pepa/state/browser.log
+StandardError=append:%h/pepa/state/browser.log

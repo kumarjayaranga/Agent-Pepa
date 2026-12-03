@@ -1,0 +1,20 @@
+#!/bin/bash
+# Open a GUI app on Pepa's live desktop (display :5), so Kumar can watch and click it on the Control Room's
+# Desktop page. Starts the desktop first if it isn't running.
+# Usage: pepa-gui <command> [args...]      e.g.  pepa-gui blender ~/studio/work/x/scene.blend
+#        pepa-gui --check                  (just make sure the desktop is up)
+set -u
+STATUS=$("$HOME/pepa/bin/pepa-desktop.sh" status)
+if ! grep -q '"running": true' <<<"$STATUS"; then
+  "$HOME/pepa/bin/pepa-desktop.sh" start >/dev/null 2>&1
+  sleep 2
+fi
+export DISPLAY=:5
+unset WAYLAND_DISPLAY
+[ "${1:-}" = "--check" ] && { echo "live desktop is up on :5"; exit 0; }
+[ $# -eq 0 ] && { echo "usage: pepa-gui <command> [args...]"; exit 1; }
+LOG="$HOME/pepa/state/gui-apps.log"
+echo "$(date '+%F %T') $*" >>"$LOG"
+# its own systemd scope: survives restarts of Pepa's bot (it inherits this environment and folder)
+setsid nohup systemd-run --user --scope --collect --quiet --unit="pepa-gui-$(date +%s%N)" -- "$@" >>"$LOG" 2>&1 < /dev/null &
+echo "Opened on the live desktop (Control Room > Desktop): $* (pid $!)"

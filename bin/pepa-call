@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Call Kumar on WhatsApp (from Pepa's number), say TEXT in Pepa's voice, then record and transcribe his answer.
+Usage: pepa-call "text to say"            (listens up to 45 s after speaking)
+       pepa-call --no-listen "text"       (just say it and hang up)
+       pepa-call --listen 90 "text"       (listen longer)
+It can only call the owner (~/pepa/secrets/wa-owner): the bridge refuses any other number. Takes up to ~2 minutes."""
+import json, sys, urllib.request
+from pathlib import Path
+args, listen, secs = sys.argv[1:], True, 45
+if args[:1] == ["--no-listen"]:
+    listen, args = False, args[1:]
+elif args[:1] == ["--listen"] and len(args) > 2:
+    secs, args = int(args[1]), args[2:]
+text = " ".join(args).strip()
+if not text:
+    sys.exit(__doc__)
+token = (Path.home() / "pepa/secrets/wa-token").read_text().strip()
+req = urllib.request.Request("http://127.0.0.1:8792/call", data=json.dumps({"text": text, "listen": listen, "max_listen": secs}).encode(),
+                             headers={"X-Pepa-WA": token, "Content-Type": "application/json"}, method="POST")
+try:
+    r = json.loads(urllib.request.urlopen(req, timeout=400).read())
+except Exception as e:
+    sys.exit(f"Call failed: WhatsApp bridge not reachable ({e}). Is pepa-wa.service running?")
+if not r.get("ok"):
+    sys.exit(f"Call failed: {r.get('error')} (details: {r.get('dir')}/trace.txt)")
+rep = r.get("reply")
+print("Kumar answered and heard the message.")
+if rep:
+    if rep.get("heard_speech"):
+        print(f"His reply ({rep['seconds']} s) is saved at {rep['file']}")
+        print(f"English speech-to-text heard: \"{rep.get('text_en', '')}\"")
+        print(f"Sinhala speech-to-text heard: \"{rep.get('text', '')}\"")
+        print("(Use whichever matches the language he spoke; both may contain mistakes. If unsure, listen to the file.)")
+    else:
+        print(f"He didn't say anything back ({rep.get('why')}).")

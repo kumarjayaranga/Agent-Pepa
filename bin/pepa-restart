@@ -1,0 +1,16 @@
+#!/bin/bash
+# Restart Agent Pepa's bot ONLY when she is idle (never kill a running job).
+# Usage: pepa-restart [max-wait-seconds]   (default: wait up to 30 min, checking every 10 s)
+WAIT=${1:-1800}
+for ((i = 0; i <= WAIT; i += 10)); do
+  if curl -s http://127.0.0.1:8790/api/status | grep -q '"busy": false'; then
+    systemctl --user restart pepa.service
+    sleep 3
+    echo "restarted ($(systemctl --user is-active pepa.service))"
+    exit 0
+  fi
+  [ "$i" -eq 0 ] && echo "Pepa is busy; waiting for her to finish before restarting…"
+  sleep 10
+done
+echo "NOT restarted: Pepa was still busy after ${WAIT}s"
+exit 1

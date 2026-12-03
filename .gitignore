@@ -1,0 +1,15 @@
+# Agent Pepa: never commit runtime data or secrets
+.pepa-export
+secrets/
+state/
+storage/
+workspace/
+private-references/
+android/
+node_modules/
+__pycache__/
+*.pyc
+*.bak*
+ui/index.before-*.html
+ui/mockup/
+ui/brand/xana-logo.png

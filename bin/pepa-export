@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Build a clean copy of Agent Pepa for GitHub: code only, no secrets, no personal data, no state, no third-party art.
+
+Usage: pepa-export [DEST]          (default ~/pepa-github; DEST is recreated, but only if it was made by this script)
+
+Kept OUT on purpose: secrets/, state/ (chats, logs, usage), storage/, workspace/ (Pepa's private brain and memory),
+private-references/, backups (*.bak*, ui/index.before-*), mockups and the reference frames, ui/brand/xana-logo.png
+(the show's logo: add your own copy locally; the page falls back to its own mark), Pepa's portrait, node_modules.
+Personal values (Telegram id, phone numbers, emails, user names, paths) are replaced and a final scan refuses
+to finish if any remain.
+"""
+import re, shutil, subprocess, sys
+from pathlib import Path
+
+HOME = Path.home()
+SRC = HOME / "pepa"
+DEST = Path(sys.argv[1]).expanduser() if len(sys.argv) > 1 else HOME / "pepa-github"
+MARK = ".pepa-export"
+
+if DEST.exists():
+    if not (DEST / MARK).exists():
+        sys.exit(f"{DEST} exists and wasn't made by pepa-export: not touching it.")
+    git = DEST / ".git"
+    keep_git = git.exists()
+    if keep_git:
+        shutil.move(str(git), str(DEST.parent / ".pepa-export-git-tmp"))
+    shutil.rmtree(DEST)
+    DEST.mkdir(parents=True)
+    if keep_git:
+        shutil.move(str(DEST.parent / ".pepa-export-git-tmp"), str(git))
+else:
+    DEST.mkdir(parents=True)
+(DEST / MARK).write_text("made by pepa-export; safe to delete\n")
+
+# ---------- what goes in ----------
+FILES = [
+    "bot/pepa.py", "bot/pepa-send",
+    "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-down.sh",
+    "bin/pepa-gui", "bin/pepa-job", "bin/pepa-restart", "bin/pepa-up.sh", "bin/pepa-xstartup", "bin/relink.py",
+    "bin/pepa-export",
+    "whatsapp/bridge.js", "whatsapp/package.json", "whatsapp/package-lock.json", "whatsapp/stt-worker.py",
+    "whatsapp/wa-audio.sh", "whatsapp/wa-prestart.sh", "whatsapp/README.md", "whatsapp/beep.wav",
+    "ui/index.html", "ui/favicon.png",
+]
+DIRS = {"ui/brand": {"xana-logo.png", "purple", "recolor-teal.py"}, "ui/icons": {"old-chili"}}
+
+# ---------- personal values -> placeholders ----------
+import json
+PRIV_FILE = SRC / "secrets" / "export-private.json"   # your personal values -> placeholders (never published)
+PRIV = json.loads(PRIV_FILE.read_text()) if PRIV_FILE.exists() else {"subs": [], "forbid": []}
+SUBS = [(a, b) for a, b in PRIV.get("subs", [])] + [(r"OWNER", "OWNER")]
+TEXT = {".py", ".js", ".json", ".sh", ".md", ".html", ".service", ".ps1", ".txt", ""}
+
+
+def clean(text):
+    for a, b in SUBS:
+        text = re.sub(a, b, text)
+    return text
+
+
+def put(rel, data):
+    out = DEST / rel
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, bytes):
+        out.write_bytes(data)
+    else:
+        out.write_text(data)
+
+
+for rel in FILES:
+    src = SRC / rel
+    if not src.exists():
+        print("missing (skipped):", rel)
+        continue
+    if src.suffix in TEXT and not rel.endswith(".wav"):
+        t = clean(src.read_text(errors="replace"))
+        if rel == "whatsapp/stt-worker.py":
+            t = re.sub(r"^#!.*\n", "#!/usr/bin/env python3\n", t, count=1)  # needs faster-whisper in that Python
+        put(rel, t)
+        shutil.copymode(src, DEST / rel)
+    else:
+        put(rel, src.read_bytes())
+
+for d, skip in DIRS.items():
+    for f in sorted((SRC / d).rglob("*")):
+        if f.is_dir() or any(part in skip for part in f.relative_to(SRC / d).parts):
+            continue
+        put(str(f.relative_to(SRC)), f.read_bytes())
+
+# Pepa's portrait stays private: a neutral placeholder (her emblem on dark) under the same name
+try:
+    subprocess.run(["convert", "-size", "256x256", "xc:#0f2328", str(SRC / "ui/brand/emblem-160.png"),
+                    "-gravity", "center", "-composite", str(DEST / "ui/pepa.jpg")], check=True)
+except Exception:
+    shutil.copy2(SRC / "ui/brand/emblem-160.png", DEST / "ui/pepa.jpg")
+
+# systemd units (as templates)
+units = HOME / ".config/systemd/user"
+for u in ("pepa.service", "pepa-wa.service", "pepa-browser.service"):
+    if (units / u).exists():
+        t = clean((units / u).read_text()).replace("~/", "%h/").replace("=~", "=%h")
+        t = t.replace("Environment=HOME=%h\n", "")
+        put("systemd/" + u, t)
+
+# Windows launcher (only if C: is mounted)
+ps1 = Path(PRIV.get("windows_launcher", "/nonexistent"))
+if ps1.exists():
+    t = ps1.read_bytes().decode("utf-8", "replace")
+    t = re.sub(r"bash -l /home/[^/]+/pepa/bin/", "bash -l pepa/bin/", t)
+    put("windows/AgentPepa.ps1", clean(t))
+
+# workspace template: Pepa's operating manual without the private parts
+cm = (SRC / "workspace/CLAUDE.md").read_text()
+for word in PRIV.get("drop_lines", []):  # private side-projects named in the manual
+    cm = re.sub(r"This is Kumar's \*\*personal\*\* assistant:.*?explicitly asks\.\n", "", cm, flags=re.S) if word else cm
+cm = re.sub(r" \([A-Za-z0-9._%+-]+@gmail\.com\)", "", cm)
+cm = re.sub(r"- Hardware:.*\n", "- Hardware: describe your GPU / RAM here so Pepa can plan heavy jobs.\n", cm)
+cm = re.sub(r"\bKumar\b", "OWNER", clean(cm))
+put("workspace-template/CLAUDE.md", "<!-- Copy this folder to ~/pepa/workspace and replace OWNER with your name. -->\n" + cm)
+templates = {
+    "IDENTITY.md": "# Identity\n\nName, pronouns, look and personality of your agent.\n",
+    "SOUL.md": "# Soul\n\nHow she talks, what she cares about, her boundaries.\n",
+    "USER.md": "# About OWNER\n\nWho you are, your language(s), how you like answers, quiet hours.\n",
+    "MEMORY.md": "# Memory\n\nDurable facts and decisions. Pepa curates this file herself.\n",
+    "TOOLS.md": "# Programs\n\nManaged from the Skills & Tools page.\n",
+}
+for name, body in templates.items():
+    put("workspace-template/" + name, body)
+mr = SRC / "workspace/MODEL_ROUTING.md"
+if mr.exists():
+    put("workspace-template/MODEL_ROUTING.md", re.sub(r"\bKumar\b", "OWNER", clean(mr.read_text())))
+
+put(".gitignore", """# Agent Pepa: never commit runtime data or secrets
+.pepa-export
+secrets/
+state/
+storage/
+workspace/
+private-references/
+android/
+node_modules/
+__pycache__/
+*.pyc
+*.bak*
+ui/index.before-*.html
+ui/mockup/
+ui/brand/xana-logo.png
+""")
+
+README = r"""# Agent Pepa — Control Room
+
+A personal AI agent that lives on your own Linux (WSL2) machine. Agent Pepa is a small Python bot around the
+**Claude Code CLI** (`claude -p`): you talk to her from **Telegram**, **WhatsApp** or her local web **Control Room**,
+and she works in her own workspace with full tool access (files, shell, GUI apps on a live desktop, helpers/subagents).
+
+The Control Room UI is a fan-made homage to the supercomputer screens of the animated series *Code Lyoko*
+("Factory" teal windows, Sector 5 settings, X.A.N.A. attack monitor). It is an independent personal project and is
+not affiliated with or endorsed by the series' owners. No artwork from the series is included; the X.A.N.A. chip uses
+a built-in mark unless you put your own `ui/brand/xana-logo.png` next to the page (kept out of git).
+
+## Features
+- **One brain, three ways in:** Telegram (voice notes with local speech-to-text), WhatsApp (her own number as a
+  WhatsApp Web linked device; answers and calls only the owner) and the web Control Room — all one shared chat.
+- **Live view of the work:** streaming `claude -p --output-format stream-json`; every helper's steps live (Squad),
+  a 2D Map of where helpers work, job timer, queue, quick replies while she's busy.
+- **Energy:** cost, tokens by model/day, 5-hour and weekly plan limits left (from Claude Code's rate-limit events).
+- **Brain picker:** model, effort, advisor model, fast mode, GPT (Codex CLI) / Gemini backup brains with automatic
+  fallback on a Claude limit or outage; auto-resume when the limit resets; context-window meter + `/compact`.
+- **Background jobs** (`pepa-job`) that survive restarts and auto-resume; Files page (`~/pepa/storage`);
+  live Linux desktop (XFCE in TigerVNC + noVNC); Skills & Tools page (skills, programs, MCP servers, tool switches).
+- **X.A.N.A. attack monitor:** incidents (limit block, low energy, failed jobs, services down, network down,
+  job errors, intrusion attempts, disk/memory pressure) as red towers that clear themselves.
+- Start-up/standby animations and synthesized sounds (Web Audio).
+
+## Layout
+```
+bot/pepa.py            the bot + web server (Python stdlib only)
+bot/pepa-send          message the owner from scripts ("text" or --file PATH)
+bin/                   pepa-up/down, pepa-job, pepa-gui, pepa-desktop.sh, pepa-browser, pepa-call, pepa-restart, pepa-export
+ui/index.html          the Control Room (single file, no build step), ui/brand + ui/icons
+whatsapp/              WhatsApp Web bridge (whatsapp-web.js) + call audio/STT helpers — see whatsapp/README.md
+systemd/               user services (pepa, pepa-wa, pepa-browser)
+windows/AgentPepa.ps1  optional Windows launcher (opens the Control Room window, stops WSL on close)
+workspace-template/    Pepa's operating manual (CLAUDE.md) and empty identity/memory files
+```
+
+## Setup (WSL2 Ubuntu 24.04)
+1. Install: Python 3.12, [Claude Code](https://claude.com/claude-code) logged in (`claude`), ffmpeg, Node 24 (for
+   WhatsApp), `tigervnc-standalone-server xfce4 novnc python3-websockify` (live desktop), Google Chrome (WhatsApp/browser).
+   Optional backup brains: `npm i -g @openai/codex @google/gemini-cli`.
+2. Put this repo at `~/pepa`, copy `workspace-template/` to `~/pepa/workspace` and fill it in (replace `OWNER`).
+3. Secrets (never committed), `chmod 700 ~/pepa/secrets`:
+   - `secrets/telegram-bot-token` — from @BotFather
+   - `secrets/telegram-allowed` — your Telegram user id(s), comma-separated (or env `PEPA_ALLOWED`)
+   - `secrets/wa-owner` — your WhatsApp number, country code, digits only (or env `PEPA_WA_OWNER`)
+   - optional `secrets/gemini-api-key`
+4. `cp systemd/*.service ~/.config/systemd/user/ && systemctl --user daemon-reload`, then `~/pepa/bin/pepa-up.sh`
+   and open http://localhost:8790. WhatsApp: see `whatsapp/README.md` (link Pepa's number as a linked device).
+
+## Security model — read this
+- Pepa runs Claude Code with `--dangerously-skip-permissions` and access to your home folder. She can do anything
+  you can. Only allow-listed Telegram users and the configured WhatsApp owner can talk to her.
+- The web server listens on **127.0.0.1 only**, checks the Host header (DNS rebinding), rejects cross-site POSTs
+  (Origin check + an `X-Pepa` header on risky endpoints), sends a strict Content-Security-Policy and
+  `X-Frame-Options: DENY`, sandboxes files it serves, caps uploads and keeps `secrets/` unreadable from the page.
+- The WhatsApp link uses an unofficial client (whatsapp-web.js): WhatsApp may ban the number.
+- Don't expose port 8790, 8792 or the noVNC port (6085) to a network.
+
+## Test instance
+`PEPA_STATE=/tmp/x PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 bot/pepa.py` — separate state, no Telegram.
+
+## Export
+`bin/pepa-export [DEST]` rebuilds this clean copy from a live install and refuses to finish if it finds secrets
+or personal data.
+"""
+put("README.md", README)
+
+# ---------- leak scan ----------
+BAD = [
+    (r"\b\d{10,15}\b", "long number (phone / id)"), (r"[A-Za-z0-9._%+-]+@(gmail|yahoo|hotmail|outlook)\.com", "email"),
+    (r"\b\d{8,10}:[A-Za-z0-9_-]{30,}\b", "Telegram bot token"), (r"sk-ant-[A-Za-z0-9-]{10,}", "Anthropic key"),
+    (r"\bsk-[A-Za-z0-9]{20,}", "API key"), (r"AIza[0-9A-Za-z_-]{30,}", "Google API key"), (r"gh[pousr]_[A-Za-z0-9]{30,}", "GitHub token"),
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key"),
+] + [(pat, "personal value from secrets/export-private.json") for pat in PRIV.get("forbid", [])]
+ALLOW = {"2166136261", "1274126177", "16777619"}  # FNV hash constants in the page
+problems = []
+for f in DEST.rglob("*"):
+    if f.is_dir() or ".git" in f.parts or f.suffix in {".png", ".ico", ".wav", ".jpg", ".webp"}:
+        continue
+    text = f.read_text(errors="replace")
+    for pat, what in BAD:
+        for m in re.finditer(pat, text):
+            if m.group(0) in ALLOW or (what == "long number (phone / id)" and f.name == "package-lock.json"):
+                continue
+            problems.append(f"{f.relative_to(DEST)}: {what}: {m.group(0)[:40]}")
+if problems:
+    print("LEAK SCAN FAILED — fix these before publishing:")
+    print("\n".join(sorted(set(problems))[:80]))
+    sys.exit(2)
+n = sum(1 for f in DEST.rglob("*") if f.is_file() and ".git" not in f.parts)
+print(f"clean copy ready: {DEST} ({n} files). Leak scan passed.")

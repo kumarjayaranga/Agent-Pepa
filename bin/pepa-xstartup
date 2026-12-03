@@ -1,0 +1,6 @@
+#!/bin/sh
+# X session for Agent Pepa's live desktop (display :5). Separate from WSLg's own display.
+unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=XFCE
+exec dbus-launch --exit-with-session startxfce4
