@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Claude Code PostToolUse hook: hands Kumar's mid-job feedback to Pepa right away.
+
+While Pepa works on a job, the bot's quick helper writes Kumar's messages that are about the
+CURRENT work to ~/pepa/state/live-feedback.jsonl. After every tool call this hook prints any
+unseen ones as additional context (so Pepa pauses, applies them, then continues) and marks them seen.
+Anything still unseen when the job ends is queued by the bot as a normal message.
+"""
+import fcntl, json, os, sys
+from pathlib import Path
+
+F = Path(os.environ.get("PEPA_STATE", Path.home() / "pepa" / "state")) / "live-feedback.jsonl"
+
+
+def main():
+    try:
+        ev = json.loads(sys.stdin.read() or "{}")
+    except Exception:
+        ev = {}
+    if ev.get("agent_id"):  # a subagent's tool call: leave it for main Pepa, who owns the job
+        return
+    if not F.exists() or F.stat().st_size == 0:
+        return
+    with open(F, "r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        rows = [json.loads(l) for l in fh if l.strip()]
+        new = [r for r in rows if not r.get("seen")]
+        if not new:
+            return
+        for r in new:
+            r["seen"] = True
+        fh.seek(0)
+        fh.truncate()
+        fh.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+    lines = "\n".join(f"- [{r.get('t', '')} via {r.get('source', '?')}] {r.get('text', '')}" for r in new)
+    msg = ("KUMAR SENT FEEDBACK ABOUT THE WORK YOU ARE DOING (arrived mid-job):\n" + lines +
+           "\nPause what you're doing now: apply this change to the current work (stop or redo any running step "
+           "it affects, e.g. a render or voice job built on the old version), tell him briefly with "
+           "~/pepa/bot/pepa-send that it's applied, then continue the job.")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
+
+
+if __name__ == "__main__":
+    main()

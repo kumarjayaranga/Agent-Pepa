@@ -34,7 +34,7 @@ else:
 
 # ---------- what goes in ----------
 FILES = [
-    "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bin/pepa-schedule", "bin/pepa-backup",
+    "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bin/pepa-schedule", "bin/pepa-backup", "bin/pepa-queue", "bin/pepa-feedback-hook",
     "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-down.sh",
     "bin/pepa-gui", "bin/pepa-job", "bin/pepa-restart", "bin/pepa-up.sh", "bin/pepa-xstartup", "bin/relink.py",
     "bin/pepa-export",
@@ -108,6 +108,11 @@ if ps1.exists():
     t = ps1.read_bytes().decode("utf-8", "replace")
     t = re.sub(r"bash -l /home/[^/]+/pepa/bin/", "bash -l pepa/bin/", t)
     put("windows/AgentPepa.ps1", clean(t))
+elif (DEST / ".git").is_dir():  # C: not mounted right now: keep the copy that was published last time
+    r = subprocess.run(["git", "-C", str(DEST), "show", "HEAD:windows/AgentPepa.ps1"], capture_output=True)
+    if r.returncode == 0:
+        (DEST / "windows").mkdir(parents=True, exist_ok=True)
+        (DEST / "windows/AgentPepa.ps1").write_bytes(r.stdout)  # byte for byte (CRLF line ends)
 
 # workspace template: Pepa's operating manual without the private parts
 cm = (SRC / "workspace/CLAUDE.md").read_text()

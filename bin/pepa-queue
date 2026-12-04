@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""pepa-queue: see and change the work waiting behind your current job (the bot's queue).
+
+  pepa-queue                 list it (numbered)
+  pepa-queue remove 2 3      take items 2 and 3 out
+  pepa-queue clear           empty it (your current job keeps running)
+
+Scheduled tasks taken out are marked dropped. To stop the current job itself, Kumar sends "stop" (or /stop,
+which also empties the queue).
+"""
+import json, os, sys, urllib.request
+
+PORT = os.environ.get("PEPA_WEB_PORT", "8790")
+
+
+def call(path, body=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", method="POST" if body is not None else "GET",
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"X-Pepa": "1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read())
+
+
+def show(d):
+    if d.get("removed") is not None:
+        print(f"Removed {d['removed']}.")
+    print(f"Current job: {d['current'] or '(none)'}")
+    if not d["queue"]:
+        print("Queue: empty")
+    for it in d["queue"]:
+        print(f"{it['n']}. [{it['kind']}, {it['source']}] {' '.join(it['text'].split())[:200]}")
+
+
+def main():
+    a = sys.argv[1:]
+    if a and a[0] in ("-h", "--help", "help"):
+        print(__doc__)
+    elif not a or a[0] == "list":
+        show(call("/api/queue"))
+    elif a[0] == "clear":
+        show(call("/api/queue/clear", {}))
+    elif a[0] == "remove" and a[1:] and all(x.isdigit() for x in a[1:]):
+        show(call("/api/queue/remove", {"n": [int(x) for x in a[1:]]}))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OSError as e:
+        sys.exit(f"pepa-queue: can't reach the bot on port {PORT}: {e}")

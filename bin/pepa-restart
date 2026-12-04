@@ -3,7 +3,9 @@
 # Usage: pepa-restart [max-wait-seconds]   (default: wait up to 30 min, checking every 10 s)
 WAIT=${1:-1800}
 for ((i = 0; i <= WAIT; i += 10)); do
-  if curl -s http://127.0.0.1:8790/api/status | grep -q '"busy": false'; then
+  s=$(curl -s http://127.0.0.1:8790/api/status)
+  # idle = no job, no helper run, and no message of Kumar's still being gathered ("idle" is missing on older bots)
+  if grep -q '"busy": false' <<<"$s" && ! grep -q '"idle": false' <<<"$s"; then
     systemctl --user restart pepa.service
     sleep 3
     echo "restarted ($(systemctl --user is-active pepa.service))"

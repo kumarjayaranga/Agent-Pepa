@@ -26,6 +26,10 @@ across a 2D map, life points for her context window, energy for your plan limits
   WhatsApp Web linked device; she answers and calls only you) and the web Control Room — all one shared chat.
 - **Watch the work live:** streams `claude -p --output-format stream-json`, shows each helper/subagent step as it
   happens (Squad), a 2D Map of the workspace sectors, a job timer and the queue. Quick replies while she's busy.
+- **Talk to her mid-job:** messages sent while she works are gathered for a few seconds and sorted: a correction
+  stops the run and redoes only what it changes (background renders included), "stop" cancels with a
+  done/not-done report, questions get a quick answer, new work is queued (`pepa-queue` to manage it) or done
+  alongside by a helper run. She says in one line what she decided, and asks when she can't tell.
 - **Energy and limits:** cost, tokens per model, and how much of your 5-hour and weekly Claude plan is left.
 - **Brain picker:** model, effort, advisor model, fast mode; **GPT (Codex CLI) and Gemini backup brains** with
   automatic fallback on a Claude limit or outage, and auto-resume when the limit resets.
