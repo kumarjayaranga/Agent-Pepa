@@ -2016,6 +2016,7 @@ function helperCard(h) {
 /* background jobs (pepa-job) + leftover untracked processes */
 let BG = { jobs: [], untracked: [] }, selJob = null, jobDetail = null, bgLoaded = 0;
 async function loadJobs() {
+  try { SCHEDULE = (await api('/api/schedules')).items; } catch (e) { }
   try { BG = await api('/api/jobs'); bgLoaded = Date.now(); } catch (e) { return; }
   if (selJob && !String(selJob).startsWith('pid:')) { try { jobDetail = await api('/api/job?id=' + encodeURIComponent(selJob)); } catch (e) { jobDetail = null; } }
   if (page === 'squad') renderSquad();
@@ -2033,6 +2034,21 @@ function untrackedCard(u) {
   return `<div class="panel bgjob ${selJob === 'pid:' + u.pid ? 'sel' : ''}" data-j="pid:${u.pid}">
     <div class="top"><span class="bgtag untracked">UNTRACKED</span><span class="t" title="${esc(u.command)}">${esc(u.command)}</span><span class="hex work"></span><button class="cardx stopx" data-kill="${u.pid}" title="Stop it">■</button></div>
     <div class="stats"><span>since ${hhmm(u.started)}</span><span>${u.procs} process${u.procs > 1 ? 'es' : ''}</span></div></div>`;
+}
+/* reminders and timed tasks (pepa-schedule) */
+let SCHEDULE = [];
+const SCST = { pending: ['running', 'ok'], sending: ['running', 'work pulse'], done: ['done', 'ok'], missed: ['failed', 'err'], dropped: ['stopped', 'off'] };
+const schedWhen = (iso) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function schedCard(i) {
+  const waiting = i.status === 'pending' || i.status === 'sending', [tag, hex] = SCST[i.status] || ['stopped', 'off'];
+  return `<div class="panel bgjob ${waiting ? '' : 'done'}" title="${esc(i.text)}">
+    <div class="top"><span class="bgtag ${tag}">${i.kind === 'task' ? 'TASK' : 'REMINDER'}</span><span class="t">${esc(i.name)}</span><span class="hex ${hex}"></span><button class="cardx ${waiting ? 'stopx' : ''}" data-unsched="${esc(i.id)}" data-wait="${waiting ? 1 : ''}" title="${waiting ? 'Cancel it' : 'Delete from the list'}">✕</button></div>
+    <div class="stats"><span>${esc(schedWhen(i.at))}</span>${i.repeats ? `<span>${esc(i.repeats)}</span>` : ''}<span>${i.status === 'pending' ? 'waiting' : esc(i.status)}</span><span>${esc(i.channel)}</span></div></div>`;
+}
+function schedSection() {
+  const label = `<span class="label section-label">Scheduled</span>`;
+  if (!SCHEDULE.length) return label + `<div class="empty" style="padding:2px 4px 6px">Nothing scheduled. Ask Pepa to remind you, or send /remind 17:00 your text.</div>`;
+  return label + SCHEDULE.map(schedCard).join('');
 }
 function bgSection() {
   const run = BG.jobs.filter(j => j.status === 'running'), rest = BG.jobs.filter(j => j.status !== 'running');
@@ -2075,7 +2091,7 @@ function renderSquad() {
     <div class="counts">${L.advisor && L.advisor.calls ? `<span style="color:var(--fable)">FABLE ${L.advisor.calls}×</span>` : ''}<span>${cur.length} HELPERS</span><span style="color:var(--purple)">${running} WORKING</span><span style="color:var(--green)">${done} DONE</span></div>
     ${S.busy || (done && !running) ? `<div class="acts">${S.busy ? '<button class="btn sm stop" data-stopmain>■ STOP JOB</button>' : ''}${done && !S.busy ? '<button class="btn sm" data-clrhelpers>✕ CLEAR HELPERS</button>' : ''}</div>` : ''}</div>`;
   html += cur.map(helperCard).join('');
-  html += bgSection();
+  html += schedSection() + bgSection();
   if (prev.length) html += `<span class="label section-label">Earlier today<button class="clr" data-clrhelpers title="Delete every finished helper from the list">Clear all</button></span>` + prev.slice(0, 30).map(helperCard).join('');
   const list = $('squadList'), st = list.scrollTop;
   list.innerHTML = html; list.scrollTop = st;
@@ -2084,7 +2100,7 @@ function renderSquad() {
   renderDetail(cur.find(h => h.id === selHelper));
 }
 async function squadAction(e) {
-  const t = e.target.closest('[data-hstop],[data-hdel],[data-stopjob],[data-deljob],[data-kill],[data-clrjobs],[data-clrhelpers],[data-stopmain]');
+  const t = e.target.closest('[data-hstop],[data-hdel],[data-stopjob],[data-deljob],[data-kill],[data-clrjobs],[data-clrhelpers],[data-stopmain],[data-unsched]');
   if (!t) return false;
   e.stopPropagation();
   const d = t.dataset, done = (msg) => { toast(msg); loadEarlier().then(() => { pollLive(); loadJobs(); }); };
@@ -2094,6 +2110,9 @@ async function squadAction(e) {
       await api('/api/stop', {}); done('Stopping');
     } else if (d.hdel !== undefined) {
       await api('/api/helpers/delete', { id: d.hdel }); delete detailCache[d.hdel]; if (selHelper === d.hdel) selHelper = null; done('Deleted');
+    } else if (d.unsched !== undefined) {
+      if (d.wait && !confirm('Cancel this scheduled item? It will not happen.')) return true;
+      await api('/api/schedules/delete', { id: d.unsched }); SCHEDULE = SCHEDULE.filter(i => i.id !== d.unsched); done('Removed');
     } else if (d.stopjob !== undefined) {
       if (!confirm('Stop this background job?')) return true;
       await api('/api/jobs/stop', { id: d.stopjob }); done('Stopped');
@@ -2114,7 +2133,7 @@ async function squadAction(e) {
   return true;
 }
 $('squadList').addEventListener('click', async (e) => {
-  if (e.target.closest('[data-hstop],[data-hdel],[data-stopjob],[data-deljob],[data-kill],[data-clrjobs],[data-clrhelpers],[data-stopmain]')) return squadAction(e);
+  if (e.target.closest('[data-hstop],[data-hdel],[data-stopjob],[data-deljob],[data-kill],[data-clrjobs],[data-clrhelpers],[data-stopmain],[data-unsched]')) return squadAction(e);
   const j = e.target.closest('[data-j]'); if (j) { selJob = j.dataset.j; jobDetail = null; renderSquad(); loadJobs(); return; }
   const c = e.target.closest('[data-h]'); if (c) { selHelper = c.dataset.h; selJob = null; renderSquad(); }
 });

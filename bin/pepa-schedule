@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""pepa-schedule: reminders and timed tasks that survive restarts (shown on the Control Room's Squad page).
+
+  pepa-schedule add --at WHEN --remind "text"            send Kumar this text at that time (no brain needed)
+  pepa-schedule add --at WHEN --task "what to do"        run it as a job at that time
+        WHEN       +90m, +2h, 17:30 (the next one), "tomorrow 08:00", "2026-12-05 08:00"
+        --daily              repeat every day at that time
+        --days mon,thu       repeat on those days
+        --every 2h           repeat every so often (15m at least)
+        --name "Short name"
+        --channel telegram|web|whatsapp   (default: where the request came from; web reminders also reach Telegram)
+  pepa-schedule list
+  pepa-schedule cancel ID
+
+Write a task so it makes sense on its own: the chat may have been reset by the time it runs.
+Nothing fires while Pepa is closed. Overdue items run when she next starts (tasks over 12 hours late are skipped).
+"""
+import argparse, os, sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bot"))
+import pepa_schedule as ps  # noqa: E402
+
+store = ps.Store(os.environ.get("PEPA_STATE", Path.home() / "pepa" / "state"))
+
+
+def when_text(iso_):
+    return f"{datetime.fromisoformat(iso_):%a %d %b %Y %H:%M}"
+
+
+def line(i):
+    rep = ps.describe_repeat(i.get("repeat"))
+    return (f"{i['id']}  {i['kind']:<6}  {when_text(i['at'])}  {i['status']:<7}  {i['channel']:<8}  "
+            f"{i['name']}" + (f"  ({rep})" if rep else ""))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    ap = argparse.ArgumentParser(prog="pepa-schedule", add_help=False)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("--at", required=True)
+    what = a.add_mutually_exclusive_group(required=True)
+    what.add_argument("--remind")
+    what.add_argument("--task")
+    rep = a.add_mutually_exclusive_group()
+    rep.add_argument("--daily", action="store_true")
+    rep.add_argument("--days")
+    rep.add_argument("--every")
+    a.add_argument("--name", default="")
+    a.add_argument("--channel", choices=ps.CHANNELS, default=os.environ.get("PEPA_SOURCE") or "telegram")
+    sub.add_parser("list")
+    c = sub.add_parser("cancel")
+    c.add_argument("id")
+    args = ap.parse_args()
+
+    if args.cmd == "list":
+        items = store.items()
+        print("\n".join(line(i) for i in items) if items else "Nothing scheduled.")
+        bad = store.damaged()
+        if bad:
+            print(f"Ignored {len(bad)} damaged file(s) in {store.dir}: {', '.join(bad)}")
+    elif args.cmd == "cancel":
+        item = store.remove(args.id)
+        if not item:
+            sys.exit(f"no such item: {args.id}")
+        print(f"Cancelled: {item['name']}")
+    else:
+        at = ps.parse_when(args.at)
+        repeat = None
+        if args.daily:
+            repeat = {"days": list(range(7))}
+        elif args.days:
+            repeat = {"days": ps.parse_days(args.days)}
+            while at.weekday() not in repeat["days"]:
+                at = ps.step(at, repeat)
+        elif args.every:
+            repeat = {"every": ps.parse_span(args.every)}
+        kind = "remind" if args.remind is not None else "task"
+        item = store.add(kind, args.remind or args.task, at, repeat, args.channel, args.name)
+        print(f"Scheduled {item['id']}: {kind} on {when_text(item['at'])}"
+              + (f", {ps.describe_repeat(repeat)}" if repeat else "") + f", reply to {item['channel']}.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ValueError as e:
+        sys.exit(f"pepa-schedule: {e}")

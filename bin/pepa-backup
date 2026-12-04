@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""pepa-backup: daily copy of Agent Pepa to a folder on the Windows drive, plus version history for her brain files.
+
+  pepa-backup [run]            back up now
+  pepa-backup status           when the last backup ran and how it went
+  pepa-backup snapshots        list the copies that can be restored
+  pepa-backup restore DIR      restore the newest copy into DIR (an empty folder; nothing is overwritten in place)
+        --path /home/you/pepa/workspace     restore only this part
+        --snapshot ID                       an older copy
+
+The Windows folder is set in ~/pepa/secrets/backup.json and is mounted only while this runs.
+Left out because it can be rebuilt: Python/Node environments, caches, the browser profile copies
+(sign in again / re-copy), voice-model checkpoints (best/ is kept).
+"""
+import argparse, contextlib, fcntl, json, os, secrets, signal, subprocess, sys, time
+from datetime import datetime
+from pathlib import Path
+
+HOME = Path.home()
+PEPA = HOME / "pepa"
+WORKSPACE = PEPA / "workspace"
+STATE = PEPA / "state" / "backup"
+LAST = STATE / "last.json"
+CONFIG = PEPA / "secrets" / "backup.json"      # {"windows_folder": "C:\\Users\\<you>\\...\\Backups"}
+PASSFILE = PEPA / "secrets" / "backup-password"
+MNT = Path("/mnt/pepa-backup")
+
+SOURCES = [PEPA, HOME / "models", HOME / ".claude/projects", HOME / ".claude/settings.json", HOME / ".claude/skills",
+           HOME / ".local/bin/sinhala-local-stt", HOME / ".local/bin/sinhala-transcribe", HOME / ".local/bin/whisper-gpu",
+           HOME / ".config/systemd/user", HOME / ".bashrc", HOME / ".profile", HOME / ".gitconfig"]
+EXCLUDES = [".venv", "venv", "node_modules", "__pycache__", ".wwebjs_cache",
+            str(PEPA / "secrets/google-chrome*"), str(PEPA / "private-references/voice-model/checkpoints"),
+            str(PEPA / "state/media-cache")]
+
+RESTORE_TXT = """Agent Pepa backup (made by ~/pepa/bin/pepa-backup)
+
+restic\\      the backup repository (all dated copies)
+restic-password.txt   the password for it. It sits next to the data on purpose, so a lost Linux space can't lock
+                      you out. That means this folder is NOT secret: anyone who can read it can read the backup,
+                      including Pepa's tokens and your voice recordings. Don't share or sync it.
+
+To restore inside a new Ubuntu (WSL), with this folder mounted at /mnt/pepa-backup:
+
+  sudo apt install restic
+  sudo mkdir -p /mnt/pepa-backup
+  sudo mount -t drvfs -o uid=$(id -u),gid=$(id -g) '{win}' /mnt/pepa-backup
+  restic -r /mnt/pepa-backup/restic --password-file /mnt/pepa-backup/restic-password.txt snapshots
+  restic -r /mnt/pepa-backup/restic --password-file /mnt/pepa-backup/restic-password.txt restore latest --target ~/restored
+  sudo umount /mnt/pepa-backup
+
+Then move the folders from ~/restored{home} back to your home folder. Not included (rebuild them): Python and Node
+environments (package lists are in pepa/state/backup/venv-freeze/), voice-model training checkpoints, and the Google
+browser profile. Without that profile you sign in to Google again in Chrome, copy the profile for Pepa, and link
+her WhatsApp number again as a device. The Claude, GPT and GitHub logins also need doing again.
+"""
+
+
+def log(*a):
+    print(f"{datetime.now():%Y-%m-%d %H:%M:%S}", *a, flush=True)
+
+
+def windows_folder():
+    try:
+        return json.loads(CONFIG.read_text())["windows_folder"].rstrip("\\")
+    except Exception:
+        sys.exit(f"no destination: put {{\"windows_folder\": \"C:\\\\...\"}} in {CONFIG}")
+
+
+def sudo(*cmd):
+    return subprocess.run(["sudo", "-n", *cmd], capture_output=True, text=True, timeout=120)
+
+
+def unmount():
+    if os.path.ismount(MNT) and sudo("umount", str(MNT)).returncode != 0:
+        sudo("umount", "-l", str(MNT))
+    if not os.path.ismount(MNT):
+        sudo("rmdir", str(MNT))
+
+
+def mount(win):
+    opts = f"uid={os.getuid()},gid={os.getgid()}"
+    return sudo("mount", "-t", "drvfs", "-o", opts, win, str(MNT))
+
+
+@contextlib.contextmanager
+def destination():
+    """Mount only the backup folder, and always unmount it again. One run at a time."""
+    win = windows_folder()
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("a backup is already running")
+        unmount()  # left over from a run that was cut off
+        try:
+            sudo("mkdir", "-p", str(MNT))
+            r = mount(win)
+            if r.returncode != 0:  # first run: the folder doesn't exist yet
+                parent, name = win.rsplit("\\", 1)
+                if mount(parent).returncode == 0:
+                    (MNT / name).mkdir(exist_ok=True)
+                    sudo("umount", str(MNT))
+                    r = mount(win)
+            if r.returncode != 0 or not os.path.ismount(MNT):
+                raise RuntimeError(f"couldn't mount {win}: {r.stderr.strip()[:200]}")
+            yield win
+        finally:
+            unmount()
+
+
+def restic(*args, capture=True, ok=(0,)):
+    if not os.path.ismount(MNT):  # never let a "backup" land on the Linux disk
+        raise RuntimeError("the Windows folder isn't mounted")
+    cmd = ["restic", "-r", str(MNT / "restic"), "--password-file", str(PASSFILE), *args]
+    r = subprocess.run(cmd, capture_output=capture, text=True)
+    if r.returncode not in ok:
+        raise RuntimeError(f"restic {args[0]} failed ({r.returncode}): {(r.stderr or '')[-400:]}")
+    return r
+
+
+def prepare_repo(win):
+    if not PASSFILE.exists():
+        kept = MNT / "restic-password.txt"
+        fd = os.open(PASSFILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(kept.read_text() if kept.exists() else secrets.token_urlsafe(24) + "\n")
+    (MNT / "restic-password.txt").write_text(PASSFILE.read_text())
+    (MNT / "RESTORE.txt").write_text(RESTORE_TXT.format(win=win, home=HOME), newline="\r\n")
+    if not (MNT / "restic" / "config").exists():
+        log("creating the backup repository")
+        restic("init")
+    restic("unlock")  # a lock left by a run that was cut off (only stale locks are removed)
+
+
+def commit_brain():
+    """Local version history for the small brain files only. The paths are listed here on purpose: a .gitignore in the
+    workspace would also hide her projects from her own file search."""
+    if not (WORKSPACE / ".git").is_dir():
+        return "brain history skipped: workspace/.git is missing"
+    git = ["git", "-C", str(WORKSPACE), "-c", "user.name=Pepa backup", "-c", "user.email=pepa@localhost"]
+    paths = [f.name for f in WORKSPACE.glob("*.md")] + [d for d in ("memory", ".claude", "scripts") if (WORKSPACE / d).is_dir()]
+    subprocess.run([*git, "add", "-u"], check=True, capture_output=True, timeout=120)  # edits and deletions
+    subprocess.run([*git, "add", "--", *paths], check=True, capture_output=True, timeout=120)
+    if subprocess.run([*git, "diff", "--cached", "--quiet"], timeout=120).returncode:
+        subprocess.run([*git, "commit", "-q", "-m", f"Brain files as of {datetime.now():%Y-%m-%d %H:%M}"],
+                       check=True, capture_output=True, timeout=120)
+        log("brain files committed")
+
+
+def freeze_envs():
+    """Package lists of the environments that are left out, so they can be rebuilt."""
+    out = STATE / "venv-freeze"
+    out.mkdir(parents=True, exist_ok=True)
+    found = subprocess.run(["find", str(PEPA), "-type", "d", "(", "-name", ".venv", "-o", "-name", "venv", ")",
+                            "-not", "-path", "*/node_modules/*", "-prune", "-print"],
+                           capture_output=True, text=True, timeout=600).stdout.split("\n")
+    for v in filter(None, found):
+        r = subprocess.run([str(HOME / ".local/bin/uv"), "pip", "freeze", "--python", f"{v}/bin/python"],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode == 0:
+            (out / (str(Path(v).relative_to(PEPA)).replace("/", "__") + ".txt")).write_text(r.stdout)
+
+
+def backup():
+    started = time.time()
+    warnings = []
+    for step in (commit_brain, freeze_envs):
+        try:
+            w = step()
+            if w:
+                warnings.append(w)
+        except Exception as e:
+            warnings.append(f"{step.__name__} failed: {e}"[:300])
+    with destination() as win:
+        prepare_repo(win)
+        args = ["backup", "--json", "--host", "pepa", "--exclude-caches"]
+        for x in EXCLUDES:
+            args += ["--exclude", x]
+        args += [str(p) for p in SOURCES if p.exists()]
+        r = restic(*args, ok=(0, 3))
+        summary = {}
+        for line in r.stdout.splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if e.get("message_type") == "summary":
+                summary = e
+        if not summary.get("snapshot_id"):
+            raise RuntimeError("restic didn't report a snapshot")
+        if r.returncode == 3:
+            warnings.append("some files couldn't be read (probably changing while they were copied): " + r.stderr[-300:])
+        restic("forget", "--host", "pepa", "--group-by", "host", "--keep-last", "3", "--keep-daily", "7",
+               "--keep-weekly", "4", "--keep-monthly", "6", "--prune")
+        restic("check")
+    return {"snapshot": summary["snapshot_id"][:8], "files": summary.get("total_files_processed"),
+            "bytes": summary.get("total_bytes_processed"), "added": summary.get("data_added"),
+            "seconds": int(time.time() - started), "warnings": warnings}
+
+
+def read_last():
+    try:
+        return json.loads(LAST.read_text())
+    except Exception:
+        return {}
+
+
+def write_last(d):
+    STATE.mkdir(parents=True, exist_ok=True)
+    tmp = LAST.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, indent=1))
+    tmp.replace(LAST)
+
+
+def run():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so the finally blocks unmount
+    prev = read_last()
+    now = datetime.now().isoformat(timespec="seconds")
+    try:
+        res = backup()
+    except Exception as e:
+        log("BACKUP FAILED:", e)
+        d = {**prev, "ok": False, "t": now, "error": str(e)[:500]}
+        if time.time() - prev.get("alerted", 0) > 86400:  # one message a day at most
+            subprocess.run([str(PEPA / "bot/pepa-send"), f"Backup failed: {str(e)[:300]}"], timeout=120)
+            d["alerted"] = time.time()
+        write_last(d)
+        sys.exit(1)
+    write_last({"ok": True, "t": now, "last_ok": now, **res})
+    log("backup ok:", json.dumps(res))
+
+
+def gb(n):
+    return f"{(n or 0) / 1024 ** 3:.2f} GB"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pepa-backup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    sub.add_parser("run")
+    sub.add_parser("status")
+    sub.add_parser("snapshots")
+    r = sub.add_parser("restore")
+    r.add_argument("target")
+    r.add_argument("--path")
+    r.add_argument("--snapshot", default="latest")
+    a = ap.parse_args()
+    if a.cmd in (None, "run"):
+        run()
+    elif a.cmd == "status":
+        d = read_last()
+        if not d:
+            print("No backup has run yet.")
+            return
+        print(f"Last run {d['t']}: {'OK' if d.get('ok') else 'FAILED: ' + d.get('error', '?')}")
+        if d.get("last_ok"):
+            print(f"Last good copy {d['last_ok']}: {d.get('files')} files, {gb(d.get('bytes'))}, "
+                  f"{gb(d.get('added'))} new that run, took {d.get('seconds')} s")
+        for w in d.get("warnings") or []:
+            print("warning:", w)
+    elif a.cmd == "snapshots":
+        with destination():
+            restic("snapshots", "--compact", capture=False)
+    else:
+        target = Path(a.target).expanduser().resolve()
+        if target.exists() and any(target.iterdir()):
+            sys.exit(f"{target} isn't empty; restore into a new folder so nothing is overwritten")
+        target.mkdir(parents=True, exist_ok=True)
+        with destination():
+            extra = ["--include", str(Path(a.path).expanduser().resolve())] if a.path else []
+            restic("restore", a.snapshot, "--target", str(target), *extra, capture=False)
+        print(f"Restored under {target}")
+
+
+if __name__ == "__main__":
+    main()

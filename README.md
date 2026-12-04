@@ -30,6 +30,12 @@ across a 2D map, life points for her context window, energy for your plan limits
 - **Brain picker:** model, effort, advisor model, fast mode; **GPT (Codex CLI) and Gemini backup brains** with
   automatic fallback on a Claude limit or outage, and auto-resume when the limit resets.
 - **Context window = life points:** a meter in the chat box, `/compact` and auto-compact.
+- **Reminders and scheduled tasks** that survive restarts (`pepa-schedule`, or `/remind 17:00 call mum`), shown on
+  the Squad page. They fire only while the agent is running; overdue ones run at the next start.
+- **Fresh sessions by itself:** after a few idle hours or a very large chat she starts a new session and carries the
+  last messages over, so you don't have to type `/new`.
+- **Backups (optional, WSL):** `pepa-backup` keeps dated, restorable copies in a Windows folder with
+  [restic](https://restic.net), and local git history for the agent's memory files.
 - **Background jobs** that survive restarts (`pepa-job`), a Files page, a **live Linux desktop** in the browser
   (XFCE + noVNC) where she opens GUI apps, and a Skills & Tools page (skills, programs, MCP servers, tool switches).
 - **X.A.N.A. attack monitor:** Claude limit blocks, low energy, failed jobs, services down, network down, job
@@ -46,7 +52,7 @@ Browser ──┘        │  web server on 127.0.0.1:8790        └─ helpers
 ```
 
 ```
-bot/pepa.py            the bot + web server            bin/            pepa-up/down, pepa-job, pepa-gui, desktop, browser, call
+bot/pepa.py            the bot + web server            bin/            pepa-up/down, pepa-job, pepa-schedule, pepa-backup, pepa-gui, desktop, browser, call
 ui/index.html          the Control Room                whatsapp/       WhatsApp Web bridge (whatsapp-web.js) + call audio
 systemd/               user services                   windows/        optional Windows launcher (app window, stops WSL on close)
 workspace-template/    Pepa's operating manual (CLAUDE.md) and empty identity / memory files
@@ -62,6 +68,11 @@ workspace-template/    Pepa's operating manual (CLAUDE.md) and empty identity / 
    user id), `wa-owner` (your WhatsApp number, digits only), optional `gemini-api-key`.
 4. `cp systemd/*.service ~/.config/systemd/user/ && systemctl --user daemon-reload && ~/pepa/bin/pepa-up.sh`,
    then open **http://localhost:8790**. WhatsApp setup: [whatsapp/README.md](whatsapp/README.md).
+
+Optional backups (WSL2): `sudo apt install restic`, put `{"windows_folder": "C:\\Users\\you\\PepaBackups"}` in
+`~/pepa/secrets/backup.json`, make `workspace/` a git repo (`git init`), then
+`cp systemd/pepa-backup.timer ~/.config/systemd/user/ && systemctl --user enable --now pepa-backup.timer`.
+It needs passwordless `sudo` to mount the folder. The backup folder holds its own password, so treat it as secret.
 
 Try it without Telegram: `PEPA_STATE=/tmp/pepa-test PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 bot/pepa.py`.
 

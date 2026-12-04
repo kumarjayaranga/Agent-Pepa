@@ -34,7 +34,7 @@ else:
 
 # ---------- what goes in ----------
 FILES = [
-    "bot/pepa.py", "bot/pepa-send",
+    "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bin/pepa-schedule", "bin/pepa-backup",
     "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-down.sh",
     "bin/pepa-gui", "bin/pepa-job", "bin/pepa-restart", "bin/pepa-up.sh", "bin/pepa-xstartup", "bin/relink.py",
     "bin/pepa-export",
@@ -96,7 +96,7 @@ except Exception:
 
 # systemd units (as templates)
 units = HOME / ".config/systemd/user"
-for u in ("pepa.service", "pepa-wa.service", "pepa-browser.service"):
+for u in ("pepa.service", "pepa-wa.service", "pepa-browser.service", "pepa-backup.service", "pepa-backup.timer"):
     if (units / u).exists():
         t = clean((units / u).read_text()).replace("~/", "%h/").replace("=~", "=%h")
         t = t.replace("Environment=HOME=%h\n", "")

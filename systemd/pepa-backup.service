@@ -1,0 +1,11 @@
+[Unit]
+Description=Agent Pepa backup to the Windows drive
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/pepa/bin/pepa-backup run
+Nice=10
+IOSchedulingClass=idle
+StandardOutput=append:%h/pepa/state/backup.log
+StandardError=append:%h/pepa/state/backup.log

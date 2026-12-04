@@ -68,6 +68,17 @@ Programs OWNER wants you to know about (kept on the Skills & Tools page):
 - Reply `NO_REPLY` if nothing needs saying.
 - While you work on a long job, OWNER's new messages get a quick reply from a lightweight helper and real
   work requests are queued for you after the job. So finish the job, then answer.
+- **Anything at a set time** (reminders, "check this at 8", morning updates, repeats): use `pepa-schedule`. It is saved
+  on disk and survives restarts, `/new` and compaction. Never use CronCreate, ScheduleWakeup, `sleep` or `at`:
+  those die when your run ends (that is how the 2026-12-03 overnight work never started).
+  - `pepa-schedule add --at WHEN --remind "text"`: your bot sends that text itself (no brain, no limits used).
+  - `pepa-schedule add --at WHEN --task "what to do"`: runs as a job then. Write it so it stands alone (the chat may
+    be fresh): what to do, which folder or files, and what to tell OWNER.
+  - WHEN: `+90m`, `17:30`, `"tomorrow 08:00"`, `"2026-12-05 08:00"`; repeats `--daily`, `--days mon,thu`, `--every 2h`.
+  - `pepa-schedule list`, `pepa-schedule cancel ID`. Always tell OWNER the day and time you set.
+  - Nothing fires while your window is closed: overdue items run when you next start (tasks over 12 h late are
+    skipped and you tell him). Say so if he is likely to close it. OWNER can also send `/remind 17:00 text`,
+    `/schedules`, `/unschedule ID`, and sees them on the Squad page.
 - For long work (renders, downloads, batches, anything over a few minutes): ALWAYS start it with
   `pepa-job start --name "Short clear name" --resume "how to continue if it dies" -- COMMAND ARGS`
   (never `nohup … &`, `setsid` or a background Bash: those are invisible to OWNER and die when your bot restarts).
@@ -93,8 +104,17 @@ Programs OWNER wants you to know about (kept on the Skills & Tools page):
 - `memory/YYYY-MM-DD.md`: daily notes, raw log. `USER.md`: durable directives about OWNER
   (format and status rules are inside it). `MEMORY.md`: durable facts and decisions, curated, not logs.
 - `NOTEPAD.md`: your notebook of ideas, opinions and questions for OWNER. Append when something catches your eye.
+- Your session is reset automatically (long idle or big context). Keep `memory/YYYY-MM-DD.md` current with decisions and
+  open threads as you go, so a fresh session can pick up without asking OWNER.
 - Read a memory file before you write to it. When OWNER says "remember this", write it down for real.
 - Private references (OWNER's portrait, original uploads): `~/pepa/private-references/`. Never upload or publish them.
+
+### Backups
+- `~/pepa/bin/pepa-backup` copies all of `~/pepa` (and models, chat memory) to a folder on OWNER's Windows drive, 5 minutes
+  after you start and every 3 hours. `pepa-backup status` shows the last run; tell him if it is failing or old.
+  To get something back: `pepa-backup restore ~/restored --path ~/pepa/...` (into an empty folder, then copy over).
+  Never delete or edit the backup repository, and never mount the Windows drive for anything else without his OK.
+- Your brain files have local version history: `git log` in this folder (each backup run commits them).
 
 ### Where things are
 - Projects: `projects/`. Studio work: `studio/`. Research: `research/`. Scripts: `scripts/`.

@@ -23,12 +23,15 @@ Standard library only.
 
 Test instance (doesn't touch the live bot): PEPA_STATE=/tmp/x PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 pepa.py
 """
-import json, mimetypes, os, re, secrets, shutil, signal, subprocess, threading, time, traceback, uuid
+import json, mimetypes, os, re, secrets, shutil, signal, subprocess, sys, threading, time, traceback, uuid
 import urllib.request, urllib.error, urllib.parse
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # pepa-send loads this file by path
+import pepa_schedule
 
 HOME = Path.home()
 ROOT = HOME / "pepa"
@@ -36,6 +39,7 @@ WORKSPACE = Path(os.environ.get("PEPA_WORKSPACE", ROOT / "workspace"))  # overri
 UI_DIR = ROOT / "ui"
 STATE_DIR = Path(os.environ.get("PEPA_STATE", ROOT / "state"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
+SCHED = pepa_schedule.Store(STATE_DIR)  # reminders and timed tasks (bin/pepa-schedule)
 STATE_FILE = STATE_DIR / "state.json"
 LOG_FILE = STATE_DIR / "pepa.log"
 CHAT_LOG = STATE_DIR / "chat.jsonl"
@@ -87,6 +91,8 @@ DEFAULTS = {
     "fast_mode": False,    # Claude Code fast mode (faster output, uses limits faster)
     "brain": "claude",     # which brain runs jobs: claude / gpt / gemini
     "advisor": "fable",    # Claude Code advisor (a stronger model Pepa consults): off / fable / opus / sonnet
+    "auto_new_idle_hours": 3,       # start a fresh session automatically after this many hours without chat (0 = off)
+    "auto_new_tokens": 250000,      # ...or when the session's context grows past this many tokens (0 = off)
     "auto_compact": 80,    # compact the session after a job when the context window is this % full (0 = only Claude Code's own)
     "zena_off": [],        # ZENA incident kinds switched off on the Sector 5 page
     "zena_energy": 15,     # ZENA: energy (5-hour / weekly limit) low below this % left
@@ -852,6 +858,8 @@ def run_claude(prompt, task):
     if job["stopped"]:
         return None, "stopped", ctx
     if res and not res.get("is_error"):
+        state["last_turn_t"] = datetime.now().isoformat(timespec="seconds")
+        save_state()
         if new:
             state["session_id"] = res.get("session_id", sid)
             save_state()
@@ -871,6 +879,48 @@ def run_claude(prompt, task):
     if ctx["limited"] or api_status in (429, 500, 502, 503, 529) or LIMIT_RE.search(msg or ""):
         ctx["limited"] = True
     return None, msg, ctx
+
+
+def maybe_rotate_session(meta):
+    """Start a fresh session on its own when the old one is stale (long idle) or heavy (big context), so Kumar
+    never has to type /new. Carries the recent chat over as plain text (no AI cost). Returns a prompt prefix or ''."""
+    s = settings()
+    if not state.get("session_id") or meta.get("resumes") or meta.get("no_rotate"):
+        return ""
+    idle_h, max_tok = float(s.get("auto_new_idle_hours") or 0), int(s.get("auto_new_tokens") or 0)
+    reason = None
+    last = state.get("last_turn_t")
+    if idle_h and last:
+        try:
+            gap = (datetime.now() - datetime.fromisoformat(last)).total_seconds() / 3600
+            if gap >= idle_h:
+                reason = f"{gap:.0f} h since the last chat"
+        except Exception:
+            pass
+    tok = int((state.get("context") or {}).get("tokens") or 0)
+    if not reason and max_tok and tok >= max_tok:
+        reason = f"the chat had grown to {tok // 1000}k tokens"
+    if not reason:
+        return ""
+    lines = []
+    try:
+        rows = [json.loads(l) for l in CHAT_LOG.read_text().splitlines()[-60:] if l.strip()]
+        rows = [r for r in rows if r.get("role") in ("kumar", "pepa") and r.get("text")][-16:]
+        for r in rows:
+            t = re.sub(r"\s+", " ", r["text"]).strip()
+            lines.append(f"- {r.get('t', '')[5:16].replace('T', ' ')} {'Kumar' if r['role'] == 'kumar' else 'Pepa'}: "
+                         f"{t[:450] + ('…' if len(t) > 450 else '')}")
+    except Exception:
+        log("rotate: couldn't read chat log:", traceback.format_exc()[-200:])
+    log(f"auto new session: {reason}")
+    state["session_id"] = None
+    state["context"] = None
+    state["last_rotation"] = {"t": now_iso(), "reason": reason}
+    save_state()
+    return (f"[Fresh session started automatically ({reason}), to save Kumar's usage limits. Kumar didn't do anything; "
+            f"carry on naturally and don't mention it unless asked. Your memory files are loaded as usual; for open work "
+            f"check memory/{datetime.now():%Y-%m-%d}.md (and yesterday's), `pepa-job list` and `pepa-schedule list`. "
+            f"The last messages before the reset:\n" + "\n".join(lines) + "\n]\n")
 
 
 def fmt_tokens(n):
@@ -1102,6 +1152,9 @@ def try_fallbacks(header, body, source, reason, only=None):
     return False
 
 
+KEPT_META = ("system", "scheduled")  # what a resumed job still needs to know about itself
+
+
 def run_job(body, source, force_provider=None, meta=None):
     meta = meta or {}
     s = settings()
@@ -1120,12 +1173,16 @@ def run_job(body, source, force_provider=None, meta=None):
     elif source == "whatsapp":
         threading.Thread(target=wa_typing_loop, args=(stop_evt,), daemon=True).start()
     header = HEADERS[source].format(t=datetime.now().strftime("%Y-%m-%d %H:%M"))
-    if meta.get("system"):
+    if meta.get("scheduled"):
+        header = (f"[Scheduled task, set earlier for Kumar. It was due {meta['scheduled'].get('due', '?')[:16].replace('T', ' ')}; "
+                  f"it is {datetime.now():%Y-%m-%d %H:%M} Asia/Colombo now. He may not be around. Your reply goes to him on "
+                  f"{source}. Running on a schedule doesn't widen your red lines.]")
+    elif meta.get("system"):
         header = (f"[Automatic note from your bot (not a message from Kumar), {datetime.now():%Y-%m-%d %H:%M} Asia/Colombo. "
                   f"Your reply goes to Kumar on {source}.]")
     if not body.startswith("/compact"):  # survives a restart, so the job can be picked back up (auto-resume)
         state["running_job"] = {"body": meta.get("orig") or body, "source": source, "t": now_iso(),
-                                "resumes": meta.get("resumes", 0), "meta": {k: v for k, v in meta.items() if k == "system"}}
+                                "resumes": meta.get("resumes", 0), "meta": {k: v for k, v in meta.items() if k in KEPT_META}}
         save_state()
     try:
         if body.startswith("/compact"):
@@ -1139,7 +1196,8 @@ def run_job(body, source, force_provider=None, meta=None):
                 say(f"The {force_provider.upper()} brain isn't ready. Log in first (see Settings > Fallback).",
                     source=source, role="system")
         else:
-            reply, err, ctx = run_claude(header + "\n" + body, body)
+            carry = maybe_rotate_session(meta)
+            reply, err, ctx = run_claude(carry + header + "\n" + body, body)
             if err == "stopped":
                 say("Stopped.", source=source, role="system")
             elif err:
@@ -1213,17 +1271,24 @@ def command(text, source):
     if cmd == "/stop" or re.fullmatch(r"(?i)(stop|pepa stop|stop it|cancel)[.!]*", t):
         post("kumar", t, source=source)
         dropped = cancel_limit_resume()
+        lost = queued_scheduled()
         stopped = stop_job()
         say("Stopping." if stopped else ("Okay, I won't pick the blocked job back up when Claude's limit resets."
                                           if dropped else "Nothing running."), source=source, role="system")
+        report_dropped(lost, source)
     elif cmd == "/new":
         post("kumar", t, source=source)
+        lost = queued_scheduled()
         stop_job()
+        report_dropped(lost, source)
         state["session_id"] = None
         state["context"] = None
         save_state()
         recent.clear()
         say("Fresh chat started. My files and memory are still here.", source=source, role="system")
+    elif cmd in ("/schedules", "/remind", "/unschedule"):
+        post("kumar", t, source=source)
+        say(schedule_command(cmd, re.sub(r"^\S+\s*", "", t), source), source=source, role="system")
     elif cmd == "/status":
         post("kumar", t, source=source)
         say(f"Working on (since {job['started']}): {job['task'][:300]}" if job["task"] else "Free. Nothing running.",
@@ -1712,6 +1777,9 @@ DEFAULT_PROGRAMS = [
     ("~/pepa/bot/pepa-send", "Message Kumar on Telegram: pepa-send \"text\" or --file PATH"),
 ]
 
+# Timers inside Claude Code live only as long as one `claude -p` run, so they silently never fire. Pepa uses pepa-schedule.
+SESSION_TIMERS = ("CronCreate", "CronList", "CronDelete", "ScheduleWakeup")
+
 BUILTIN_TOOLS = OrderedDict([
     ("Bash", ("Run commands and programs: ffmpeg, renders, installs, pepa-send, background jobs. "
               "Turning it off breaks most of her work, Telegram files and background jobs.", True)),
@@ -1726,10 +1794,6 @@ BUILTIN_TOOLS = OrderedDict([
     ("NotebookEdit", ("Edit Jupyter notebooks", False)),
     ("Monitor", ("Watch a background job until it finishes", False)),
     ("TaskStop", ("Stop a helper or background task", False)),
-    ("CronCreate", ("Schedule a reminder or repeat job inside her session", False)),
-    ("CronList", ("List scheduled jobs", False)),
-    ("CronDelete", ("Delete a scheduled job", False)),
-    ("ScheduleWakeup", ("Wake herself up later to check on something", False)),
     ("PushNotification", ("Send a push notification", False)),
     ("Artifact", ("Publish pages to claude.ai artifacts", False)),
     ("ArtifactComments", ("Read comments on claude.ai artifacts", False)),
@@ -2148,7 +2212,7 @@ def mcp_test(data):
 def tools_view():
     lo = loadout()
     disabled = settings().get("disabled_tools", [])
-    names = list(BUILTIN_TOOLS) + [t for t in lo.get("tools", []) if not t.startswith("mcp__") and t not in BUILTIN_TOOLS]
+    names = list(BUILTIN_TOOLS) + [t for t in lo.get("tools", []) if not t.startswith("mcp__") and t not in BUILTIN_TOOLS and t not in SESSION_TIMERS]
     names += [t for t in disabled if t not in names]
     return [{"name": n, "what": BUILTIN_TOOLS.get(n, ("", False))[0], "key": BUILTIN_TOOLS.get(n, ("", False))[1],
              "on": n not in disabled, "loaded": n in lo.get("tools", [])} for n in names]
@@ -2157,8 +2221,7 @@ def tools_view():
 def toolkit_args(s):
     """Extra claude -p flags for the main session: blocked tools and Kumar's MCP servers."""
     args = []
-    if s.get("disabled_tools"):
-        args += ["--disallowedTools", *s["disabled_tools"]]
+    args += ["--disallowedTools", *sorted(set(s.get("disabled_tools") or []) | set(SESSION_TIMERS))]
     if MCP_RUN.exists() and any(v.get("on") for v in mcp_servers().values()):
         args += ["--mcp-config", str(MCP_RUN)]
     return args
@@ -2248,6 +2311,13 @@ def bg_status(d, act=None):
         meta["status"] = "stopped" if e.get("how") == "stopped" else ("done" if e.get("code") == 0 else "failed")
     else:
         meta["status"] = "running" if f"pepa-job-{meta['id']}.scope" in (act if act is not None else bg_active_units()) else "interrupted"
+        if meta["status"] == "interrupted":
+            # A job that just started may not have its systemd scope registered yet: don't call that "cut off".
+            try:
+                if (datetime.now() - datetime.fromisoformat(meta["started"])).total_seconds() < 60:
+                    meta["status"] = "running"
+            except Exception:
+                pass
     p = d / "progress"
     meta["progress"] = p.read_text(errors="replace").strip()[:200] if p.exists() else ""
     last = [ln for ln in bg_tail(d / "log", 12) if ln.strip() and not ln.startswith("=== ")]
@@ -2681,7 +2751,7 @@ def schedule_limit_resume(body, source, meta):
     kind = "limit" if at else "outage"
     at = (int(at) + 90) if at else int(time.time()) + OUTAGE_WAIT  # a little after the reset
     waiting.append({"body": orig, "source": source, "at": at, "kind": kind, "window": window, "t": now_iso(),
-                    "meta": {k: v for k, v in meta.items() if k == "system"}, "tries": tries})
+                    "meta": {k: v for k, v in meta.items() if k in KEPT_META}, "tries": tries})
     state["limit_resume"] = waiting
     save_state()
     when = datetime.fromtimestamp(at)
@@ -2715,6 +2785,129 @@ def limit_check():
                 f"{'hit its usage limit' if x.get('kind') == 'limit' else 'was unavailable'}. It should be back now. Check "
                 "what's already done (files, `pepa-job list`, your notes) and continue from where it stopped. Don't redo finished work.]")
         queue_job(x["body"] + note, x["source"], {**(x.get("meta") or {}), "orig": x["body"], "limit_tries": x.get("tries", 1)})
+
+
+# ---------------- reminders and scheduled tasks (bin/pepa-schedule) ----------------
+SCHED_LATE = 180                  # later than this and Pepa says when it was meant to happen
+SCHED_TASK_MAX_AGE = 12 * 3600    # an overdue task older than this is reported, not run
+SCHED_REMIND_GIVE_UP = 24 * 3600  # stop re-sending an undeliverable reminder after this
+
+
+def due_words(t):
+    return f"{t:%H:%M}" if t.date() == datetime.now().date() else f"{t:%a %d %b %H:%M}"
+
+
+def phone_source(channel):
+    """Where a message must go so it reaches Kumar's phone (a web-only message wouldn't)."""
+    return "whatsapp" if channel == "whatsapp" else "notify"
+
+
+def send_reminder(text, channel):
+    """True once it has really left. WhatsApp falls back to Telegram."""
+    if channel == "whatsapp" and settings().get("whatsapp", True):
+        r = wa_call("/send", {"text": text, "files": []}, timeout=60)
+        if not r.get("error"):
+            return True
+        log("reminder: whatsapp failed, trying Telegram:", r["error"])
+    if not telegram_enabled():
+        return channel != "whatsapp"  # Telegram switched off: the chat log is the delivery
+    try:
+        tg("sendMessage", timeout=30, chat_id=KUMAR_CHAT, text=text[:4000])
+        return True
+    except Exception as e:
+        log("reminder: Telegram failed, will retry:", e)
+        return False
+
+
+def fire_reminder(item):
+    due = datetime.fromisoformat(item["due"])
+    age = (datetime.now() - due).total_seconds()
+    text = f"⏰ {item['text']}" + (f"\n(This was due {due_words(due)}.)" if age > SCHED_LATE else "")
+    if item.get("logged") != item["due"]:  # show it in the chat once, however many times sending is retried
+        with SCHED.lock():
+            if not SCHED.get(item["id"]):
+                return  # cancelled just now
+            item["logged"] = item["due"]
+            SCHED.save(item)
+        post("pepa", text, source=item["channel"])
+    if send_reminder(text, item["channel"]):
+        SCHED.finish(item["id"])
+        log(f"reminder {item['id']} delivered")
+    elif age > SCHED_REMIND_GIVE_UP:
+        SCHED.finish(item["id"], "missed")
+        post("system", f"I couldn't deliver the reminder \"{item['name']}\" for a day, so I stopped trying.", source="web")
+
+
+def fire_task(item):
+    due = datetime.fromisoformat(item["due"])
+    if (datetime.now() - due).total_seconds() > SCHED_TASK_MAX_AGE:
+        SCHED.mark(item["id"], "missed")
+        say(f"I missed the scheduled task \"{item['name']}\" (due {due_words(due)}) because I wasn't running. "
+            "It's over 12 hours late, so I didn't run it. Tell me if you still want it.",
+            source=phone_source(item["channel"]), role="system")
+        return
+    source = item["channel"] if item["channel"] in ("telegram", "whatsapp") else "telegram"
+    log(f"scheduled task {item['id']} due {item['due']}: queued")
+    post("system", f"⏰ Scheduled task: {item['name']}" + (" (runs after the current job)" if job["task"] else ""), source=source)
+    queue_job(item["text"], source, {"system": True, "scheduled": {"id": item["id"], "due": item["due"], "name": item["name"]}})
+
+
+def schedule_check():
+    for item in SCHED.claim():
+        try:
+            fire_reminder(item) if item["kind"] == "remind" else fire_task(item)
+        except Exception:
+            log("scheduled item failed:", item.get("id"), traceback.format_exc()[-400:])
+
+
+def schedule_loop():
+    time.sleep(20)  # let a resumed job claim first, and the network come up
+    while True:
+        try:
+            schedule_check()
+        except Exception:
+            log("schedule check failed:", traceback.format_exc()[-400:])
+        time.sleep(10)
+
+
+def queued_scheduled():
+    """Scheduled tasks waiting in the queue (about to be thrown away by /stop or /new)."""
+    with lock:
+        return [q[3]["scheduled"] for q in job["queue"] if len(q) > 3 and q[3] and q[3].get("scheduled")]
+
+
+def report_dropped(lost, source):
+    for x in lost:
+        SCHED.mark(x["id"], "dropped")
+    if lost:
+        say("That also took these scheduled tasks out of my queue, so they won't run: "
+            + ", ".join(f"\"{x['name']}\"" for x in lost) + ".", source=source, role="system")
+
+
+def schedule_view():
+    return [{**i, "repeats": pepa_schedule.describe_repeat(i.get("repeat"))} for i in SCHED.items()]
+
+
+def schedule_command(cmd, rest, source):
+    """/schedules, /remind WHEN TEXT, /unschedule ID. Handled by the bot itself, so they work while Pepa is busy."""
+    try:
+        if cmd == "/unschedule":
+            item = SCHED.remove(rest.strip())
+            return f"Cancelled: {item['name']}" if item else "No scheduled item with that id. /schedules lists them."
+        if cmd == "/remind":
+            m = re.match(r"(\+\S+|tomorrow\s+\d{1,2}:\d{2}|\d{4}-\d\d-\d\d \d{1,2}:\d\d|\d{1,2}:\d\d)\s+(.+)", rest, re.I | re.S)
+            if not m:
+                return "Use /remind WHEN TEXT. WHEN can be +30m, 17:00, tomorrow 08:00 or 2026-12-05 08:00."
+            item = SCHED.add("remind", m[2], pepa_schedule.parse_when(m[1]), channel=source)
+            return f"Reminder set for {due_words(datetime.fromisoformat(item['at']))} (id {item['id']})."
+        active = [i for i in schedule_view() if i["status"] in ("pending", "sending")]
+        if not active:
+            return "Nothing scheduled."
+        return "Scheduled:\n" + "\n".join(
+            f"{i['id']}: {due_words(datetime.fromisoformat(i['at']))} {'reminder' if i['kind'] == 'remind' else 'task'}: "
+            f"{i['name']}" + (f" ({i['repeats']})" if i["repeats"] else "") for i in active)
+    except ValueError as e:
+        return str(e)
 
 
 # ---------------- web server ----------------
@@ -2865,6 +3058,8 @@ class Web(BaseHTTPRequestHandler):
                                         "started": STARTED, "log": LOG_FILE.read_text()[-2500:] if LOG_FILE.exists() else ""})
             if u.path == "/api/desktop":
                 return self._send(200, desktop("status"))
+            if u.path == "/api/schedules":
+                return self._send(200, {"items": schedule_view()})
             if u.path == "/api/jobs":
                 return self._send(200, {"jobs": bg_list(), "untracked": untracked_procs()})
             if u.path == "/api/job":
@@ -2916,7 +3111,7 @@ class Web(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": False, "disabled": True})
             threading.Thread(target=handle_whatsapp, args=(data,), daemon=True).start()
             return self._send(200, {"ok": True})
-        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs"))
+        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs", "/api/schedules"))
         if not self._same_origin(strict):
             return
         n = int(self.headers.get("Content-Length") or 0)
@@ -2979,6 +3174,9 @@ class Web(BaseHTTPRequestHandler):
                 s = save_settings(data)
                 _fb_cache["t"] = 0
                 return self._send(200, {"settings": s})
+            if u.path == "/api/schedules/delete":
+                item = SCHED.remove(str(data.get("id") or ""))
+                return self._send(200 if item else 404, {"ok": True} if item else {"error": "no such item"})
             if u.path == "/api/jobs/stop":
                 jid = str(data.get("id") or "")
                 if not JOB_ID_RE.match(jid) or not (JOBS_DIR / jid).is_dir():
@@ -3072,6 +3270,7 @@ def main():
         log("usage history fix failed:", traceback.format_exc()[-400:])
     resume_after_restart()  # before Telegram's backlog, so the cut-off job goes first
     threading.Thread(target=bg_watch, daemon=True).start()
+    threading.Thread(target=schedule_loop, daemon=True).start()
     threading.Thread(target=zena_loop, daemon=True).start()
     threading.Thread(target=web_loop, daemon=True).start()
     telegram_loop()
