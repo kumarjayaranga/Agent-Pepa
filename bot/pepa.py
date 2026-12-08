@@ -14,7 +14,7 @@ in ~/pepa/state/chat.jsonl so the web page shows the whole conversation.
 * While Pepa is busy on a job, new messages get a quick side reply (Sonnet, no tools).
   If the message is new work, it is queued for after the current job.
 * Fallback brains: if Claude hits its limit or is down, the job goes to GPT (Codex CLI) and then
-  Gemini (Gemini CLI). If Claude already ran tools before failing, Pepa asks first (/gpt, /gemini).
+  Gemini (Gemini CLI). If Claude already ran tools before failing, Pepa asks first (/gpt, /gemini, /local). Local = Qwen4 on this PC (bin/pepa-llm).
 * /stop stops the running job. /status shows what she is doing.
 * Pepa sends files by writing a line `SEND_FILE: /absolute/path` in her reply.
 * The web page also has: Storage (files in ~/pepa/storage, workspace read-only) and a live Linux
@@ -23,7 +23,7 @@ Standard library only.
 
 Test instance (doesn't touch the live bot): PEPA_STATE=/tmp/x PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 pepa.py
 """
-import json, mimetypes, os, re, secrets, shutil, signal, subprocess, sys, threading, time, traceback, uuid
+import hashlib, json, mimetypes, os, re, secrets, select, shutil, signal, subprocess, sys, threading, time, traceback, uuid
 import urllib.request, urllib.error, urllib.parse
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -36,7 +36,7 @@ import pepa_schedule
 HOME = Path.home()
 ROOT = HOME / "pepa"
 WORKSPACE = Path(os.environ.get("PEPA_WORKSPACE", ROOT / "workspace"))  # override only for test instances
-UI_DIR = ROOT / "ui"
+UI_DIR = Path(os.environ.get("PEPA_UI", ROOT / "ui"))  # override only for test instances
 STATE_DIR = Path(os.environ.get("PEPA_STATE", ROOT / "state"))
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 SCHED = pepa_schedule.Store(STATE_DIR)  # reminders and timed tasks (bin/pepa-schedule)
@@ -58,6 +58,10 @@ TELEGRAM_ON = os.environ.get("PEPA_TELEGRAM", "1") != "0"
 CLAUDE = os.environ.get("PEPA_CLAUDE", str(HOME / ".local/bin/claude"))
 CODEX = os.environ.get("PEPA_CODEX", str(HOME / ".npm-global/bin/codex"))
 GEMINI = os.environ.get("PEPA_GEMINI", str(HOME / ".npm-global/bin/gemini"))
+LLM = os.environ.get("PEPA_LLM", str(HOME / "pepa/bin/pepa-llm"))  # local brain: Qwen4 on llama.cpp, driven through Codex CLI
+LLM_URL = f"http://127.0.0.1:{os.environ.get('PEPA_LLM_PORT', '8793')}/v1"
+LLM_ALIAS = os.environ.get("PEPA_LLM_ALIAS", "qwen4-35b-a3b")
+BACKUPS = ("gpt", "gemini", "local")
 TOOL_PATH = f"{HOME}/pepa/bin:{HOME}/.npm-global/bin:{HOME}/.local/node/bin:{HOME}/.local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
 
 
@@ -65,6 +69,10 @@ def brain_env():
     """Environment for Pepa's brains: her tools on PATH, and GUI apps go to the live desktop (display :5)."""
     env = {**os.environ, "PATH": TOOL_PATH, "DISPLAY": ":5"}
     env.pop("WAYLAND_DISPLAY", None)
+    # Squad helpers that are still working when Pepa's own turn ends: wait for them however long they take. Claude
+    # Code's default stops them 10 minutes after the last turn (2026-12-08: it cut off Kumar's 3D character helper
+    # with nothing made). /stop still ends the run and everything in it.
+    env.setdefault("CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "0")
     if job.get("source"):  # pepa-job records which chat a background job was started from (for auto-resume)
         env["PEPA_SOURCE"] = job["source"]
         env["PEPA_TASK"] = (job.get("task") or "")[:300]
@@ -92,7 +100,7 @@ DEFAULTS = {
     "telegram": True,
     "effort": "high",      # low / medium / high / xhigh / max (always passed to Claude Code)
     "fast_mode": False,    # Claude Code fast mode (faster output, uses limits faster)
-    "brain": "claude",     # which brain runs jobs: claude / gpt / gemini
+    "brain": "claude",     # which brain runs jobs: claude / gpt / gemini / local
     "advisor": "fable",    # Claude Code advisor (a stronger model Pepa consults): off / fable / opus / sonnet
     "auto_new_idle_hours": 3,       # start a fresh session automatically after this many hours without chat (0 = off)
     "auto_new_tokens": 250000,      # ...or when the session's context grows past this many tokens (0 = off)
@@ -103,9 +111,16 @@ DEFAULTS = {
     "zena_telegram": True, # ZENA: tell Kumar on Telegram when a serious tower activates
     "whatsapp": True,      # answer the owner on WhatsApp (Pepa's own number via WhatsApp Web; owner in secrets/wa-owner)
     "disabled_tools": [],  # Claude Code built-in tools Pepa may not use (--disallowedTools), set on the Skills & Tools page
+    "ultracode": False,        # Claude Code ultracode: Pepa writes and runs a workflow (a team of agents) for every real job
+    "workflow_size": "small",  # how big those teams may get: small (under 5 agents) / medium (under 10) / large (under 50)
+    "voice_replies": True,     # mic: read Pepa's answer aloud on the page when Kumar spoke to her
+    "voice_send": True,        # mic: send what he said straight away (False = put it in the message box to check first)
 }
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ADVISORS = ("off", "fable", "opus", "sonnet")
+WF_SIZES = ("small", "medium", "large")
+UC_WORD = re.compile(r"(?i)\bultracode\b")  # the word in one of Kumar's messages = ultracode for that job only
+FEATURES = ("voice", "ultracode", "power", "workcard")  # what this bot can do, so a newer page can hide what an older bot can't
 GEMINI_MODELS = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview",
                  "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]  # names known to Gemini CLI 0.72
 
@@ -133,6 +148,7 @@ side = {"busy": 0}
 recent = []  # last few chat lines for the side replies and the fallback brains
 live = {"phase": "idle", "doing": "", "model": None, "provider": None, "tools": 0, "job_id": None,
         "started_ts": None, "helpers": OrderedDict(), "main_steps": [],
+        "resumed": {},  # original Agent call id -> the Squad record of that helper's latest resume
         "advisor": {"calls": 0, "status": "idle", "since": None, "last_secs": None, "total_secs": 0}}
 
 
@@ -182,10 +198,14 @@ def save_settings(new):
         if k in DEFAULTS and type(v) is type(DEFAULTS[k]):
             if k == "effort" and v not in EFFORTS:
                 continue
-            if k == "brain" and v not in ("claude", "gpt", "gemini"):
+            if k == "brain" and v not in ("claude",) + BACKUPS:
                 continue
             if k == "advisor" and v not in ADVISORS:
                 continue
+            if k == "workflow_size" and v not in WF_SIZES:
+                continue
+            if k == "fallback_order":
+                v = [x for x in dict.fromkeys(v) if x in BACKUPS]
             if k == "disabled_tools":
                 v = sorted({x for x in v if isinstance(x, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,60}", x)})
             s[k] = v
@@ -456,6 +476,9 @@ def wa_typing_loop(stop_evt):
 
 def handle_whatsapp(data):
     """A message from Kumar's WhatsApp (the bridge only forwards Kumar's own chat)."""
+    if is_off():
+        post("kumar", (data.get("text") or "").strip() or "[file]", source="whatsapp")
+        return off_reply("whatsapp")
     text = (data.get("text") or "").strip()
     files = [f for f in data.get("files", []) if Path(f).is_file()]
     if text and not files and command(text, "whatsapp"):
@@ -542,12 +565,43 @@ def live_reset(task, source, provider, model):
                 del live["helpers"][hid]
 
 
+def helper_resumed(e):
+    """A task_started for a helper Pepa resumed. It keeps its agent id (task_id) but has no Agent call in this run,
+    so it gets a Squad record of its own here, keyed by the SendMessage call. Called with live_lock held."""
+    helpers, tid, task_id = live["helpers"], e["tool_use_id"], e["task_id"]
+    old = next((h for h in reversed(list(helpers.values())) if h.get("task_id") == task_id), None)
+    if not old:  # started before the bot's last restart: look in today's log
+        try:
+            old = next((r for r in reversed(read_jsonl(HELPERS_LOG)) if r.get("task_id") == task_id), None)
+        except Exception:
+            old = None
+    old = old or {}
+    for k in [k for k, v in live["resumed"].items() if v == old.get("id")]:  # resumed before: follow the newest
+        live["resumed"][k] = tid
+    orig = old.get("resumed_from") or old.get("id")
+    if orig:
+        live["resumed"][orig] = tid
+    name = e.get("description") or old.get("description") or "Helper"
+    helpers[tid] = {
+        "id": tid, "job_id": live["job_id"], "task_id": task_id, "resumed_from": orig,
+        "description": name if name.endswith("(resumed)") else f"{name} (resumed)",
+        "prompt": (e.get("prompt") or "")[:6000], "tier": old.get("tier") or "inherit", "model": old.get("model"),
+        "type": e.get("subagent_type") or old.get("type") or "general-purpose", "background": True,
+        "status": "running", "started": now_iso(), "ended": None, "tokens": 0, "tool_uses": 0,
+        "doing": "Picking the work back up…", "summary": None,
+        "steps": [{"t": now_iso(), "kind": "start", "name": "Resumed", "target": "by Pepa"}],
+    }
+    return helpers[tid]
+
+
 def helper_finish(h, status, summary=None):
     if h["status"] in ("completed", "failed", "killed"):
         if summary and not h.get("summary"):  # the summary can arrive after the status
             h["summary"] = summary[:4000]
             append_jsonl(HELPERS_LOG, {**h, "t": h["started"], "update": True})
         return
+    if h.get("stop_asked") and status == "completed":  # Kumar stopped this one helper (stop_helper)
+        status = "killed"
     h["status"] = status
     h["ended"] = now_iso()
     if summary:
@@ -556,6 +610,72 @@ def helper_finish(h, status, summary=None):
     rec = dict(h)
     rec["t"] = h["started"]
     append_jsonl(HELPERS_LOG, rec)
+
+
+WF_STATE = {"done": "completed", "error": "failed", "failed": "failed", "cancelled": "killed"}
+
+
+def ms_iso(ms):
+    try:
+        return datetime.fromtimestamp(ms / 1000).isoformat(timespec="seconds")
+    except Exception:
+        return now_iso()
+
+
+def workflow_name(inp):
+    """What to call a Workflow tool call: the saved workflow's name, or the name in the script's meta block."""
+    if not isinstance(inp, dict):
+        return ""
+    if isinstance(inp.get("name"), str) and inp["name"].strip():
+        return inp["name"].strip()[:120]
+    m = re.search(r"name:\s*['\"]([^'\"\n]{1,120})['\"]", str(inp.get("script") or ""))
+    if m:
+        return m.group(1)
+    return Path(str(inp.get("scriptPath") or "")).stem[:120]
+
+
+def workflow_agents(h, prog, final=None):
+    """A workflow's progress list -> one Squad helper per agent. Call with live_lock held.
+    final: the status for agents still marked running when the workflow itself has ended."""
+    helpers = live["helpers"]
+    h["phases"] = [str(p.get("title") or "") for p in prog if isinstance(p, dict) and p.get("type") == "workflow_phase"]
+    for a in prog:
+        if not isinstance(a, dict) or a.get("type") != "workflow_agent":
+            continue
+        hid = f"{h['id']}:{a.get('index')}"
+        c = helpers.get(hid)
+        if not c:
+            c = helpers[hid] = {
+                "id": hid, "job_id": h["job_id"], "task_id": None, "parent": h["id"],
+                "description": str(a.get("label") or f"agent {a.get('index')}")[:200],
+                "prompt": str(a.get("promptPreview") or "")[:6000],
+                "tier": "inherit", "model": a.get("model"), "type": "workflow agent", "phase": a.get("phaseTitle"),
+                "background": True, "status": "running", "started": ms_iso(a.get("startedAt") or a.get("queuedAt") or 0),
+                "ended": None, "tokens": 0, "tool_uses": 0, "doing": "Waiting for a free slot…", "summary": None,
+                "steps": [{"t": now_iso(), "kind": "start", "name": "Started",
+                           "target": f"by the workflow \"{h.get('description') or 'workflow'}\""
+                                     + (f" · phase {a.get('phaseTitle')}" if a.get("phaseTitle") else "")}],
+            }
+        if c["status"] != "running":
+            continue
+        c["model"] = a.get("model") or c["model"]
+        c["tokens"] = a.get("tokens") or c["tokens"]
+        c["tool_uses"] = max(c["tool_uses"], a.get("toolCalls") or 0)
+        if a.get("startedAt"):
+            c["doing"] = f"Working ({c['tool_uses']} tool call{'' if c['tool_uses'] == 1 else 's'} so far)"
+        st = "killed" if a.get("skipped") else WF_STATE.get(str(a.get("state")))
+        if st or final:
+            out = a.get("error") if (st or final) == "failed" and a.get("error") else a.get("resultPreview")
+            if out:
+                c["steps"].append({"t": now_iso(), "kind": "note", "text": str(out)[:600]})
+            helper_finish(c, st or final, str(out) if out else None)
+
+
+def workflow_close(h, status):
+    """The workflow ended: nothing of it is still running. Call with live_lock held."""
+    for c in live["helpers"].values():
+        if c.get("parent") == h["id"] and c["status"] == "running":
+            helper_finish(c, "completed" if status == "completed" else status)
 
 
 def handle_event(e, ctx):
@@ -576,30 +696,54 @@ def handle_event(e, ctx):
             if st == "compact_boundary":
                 ctx["compact"] = e.get("compact_metadata") or {}
                 live["phase"] = "working"
+            if st == "background_tasks_changed":  # workflows and background helpers this run is still waiting for
+                ctx["bg"] = len(e.get("tasks") or [])
             tid = e.get("tool_use_id")
             h = helpers.get(tid) if tid else None
             if st == "task_updated":
                 for hh in helpers.values():
                     if hh.get("task_id") == e.get("task_id"):
                         h = hh
+            if (not h and st == "task_started" and tid and e.get("task_id") and e.get("task_type") == "local_agent"
+                    and not e.get("owned_by_subagent")):
+                h = helper_resumed(e)  # Pepa picked an earlier helper back up (SendMessage to its agent id)
             if not h:
                 return
+            wf = h.get("type") == "workflow"
             if st == "task_started":
                 h["task_id"] = e.get("task_id")
-                h["background"] = bool(e.get("is_backgrounded"))
+                h["background"] = bool(e.get("is_backgrounded")) or wf  # a workflow always runs in the background
+                if wf and e.get("description"):
+                    h["description"] = str(e["description"])[:200]
             elif st == "task_progress":
                 u = e.get("usage") or {}
                 h["tokens"] = u.get("total_tokens", h["tokens"])
                 h["tool_uses"] = max(h["tool_uses"], u.get("tool_uses", 0))
                 h["doing"] = e.get("description") or h["doing"]
+                if wf:
+                    if isinstance(e.get("workflow_progress"), list):
+                        workflow_agents(h, e["workflow_progress"])
+                    kids = [c for c in helpers.values() if c.get("parent") == h["id"]]
+                    going = sum(1 for c in kids if c["status"] == "running")
+                    live["phase"] = "working"
+                    live["doing"] = (f"Workflow \"{h['description']}\": {going} of {len(kids)} agent"
+                                     f"{'' if len(kids) == 1 else 's'} working")[:200]
             elif st == "task_notification":
                 u = e.get("usage") or {}
                 if u.get("total_tokens"):
                     h["tokens"] = u["total_tokens"]
-                helper_finish(h, e.get("status") or "completed", e.get("summary"))
+                status_ = e.get("status") or "completed"
+                if wf:
+                    if isinstance(e.get("workflow_progress"), list):
+                        workflow_agents(h, e["workflow_progress"], final=status_)
+                    workflow_close(h, status_)
+                    live["doing"] = f"Workflow \"{h['description']}\" finished; reading the results"[:200]
+                helper_finish(h, status_, e.get("summary"))
             elif st == "task_updated":
                 patch = e.get("patch") or {}
                 if patch.get("status") in ("failed", "killed"):
+                    if wf:
+                        workflow_close(h, patch["status"])
                     helper_finish(h, patch["status"])
                 # "completed" waits for task_notification / the tool result, which carry the summary
             return
@@ -620,7 +764,16 @@ def handle_event(e, ctx):
                 pass
             return
         if t == "result":
+            # One run can end more than one turn: with a workflow or a background helper going, Claude Code answers,
+            # waits, then answers again when that work reports back. Every answer must reach Kumar, not only the last.
+            prev = ctx.get("result")
+            if prev and not prev.get("is_error") and str(prev.get("result") or "").strip() and not ctx.get("said_last"):
+                ctx.setdefault("interim", []).append(prev["result"])
             ctx["result"] = e
+            ctx["said_last"] = False
+            if ctx.get("bg") and not e.get("is_error") and str(e.get("result") or "").strip():
+                ctx.setdefault("interim", []).append(e["result"])  # more work is still going: say this now, don't hold it
+                ctx["said_last"] = True
             return
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         content = msg.get("content") or []
@@ -657,10 +810,21 @@ def handle_event(e, ctx):
                     live["tools"] = ctx["tools"]
                     live["phase"] = "working"
                     inp = c.get("input") or {}
-                    live["doing"] = f"{c.get('name')} {target_of(inp)}".strip()[:200]
-                    live["main_steps"].append({"t": now_iso(), "name": c.get("name"), "target": target_of(inp)})
+                    wf_name = workflow_name(inp) if c.get("name") == "Workflow" else ""
+                    live["doing"] = f"{c.get('name')} {wf_name or target_of(inp)}".strip()[:200]
+                    live["main_steps"].append({"t": now_iso(), "name": c.get("name"), "target": wf_name or target_of(inp)})
                     del live["main_steps"][:-60]
-                    if c.get("name") in ("Agent", "Task"):
+                    if c.get("name") == "Workflow":  # a team of agents run by a script; its agents arrive as progress events
+                        helpers[c["id"]] = {
+                            "id": c["id"], "job_id": live["job_id"], "task_id": None,
+                            "description": wf_name or "Workflow",
+                            "prompt": str(inp.get("script") or inp.get("scriptPath") or inp.get("name") or "")[:6000],
+                            "tier": "inherit", "model": None, "type": "workflow", "background": True,
+                            "status": "running", "started": now_iso(), "ended": None,
+                            "tokens": 0, "tool_uses": 0, "doing": "Starting the agents…", "summary": None, "phases": [],
+                            "steps": [{"t": now_iso(), "kind": "start", "name": "Started", "target": "by Pepa (workflow)"}],
+                        }
+                    if c.get("name") in ("Agent", "Task") and c["id"] not in helpers:
                         helpers[c["id"]] = {
                             "id": c["id"], "job_id": live["job_id"], "task_id": None,
                             "description": inp.get("description") or "Helper",
@@ -675,6 +839,7 @@ def handle_event(e, ctx):
                 elif c.get("type") == "text" and c.get("text", "").strip():
                     live["doing"] = "Writing…"
             return
+        parent = live["resumed"].get(parent, parent)
         if parent and parent in helpers:
             h = helpers[parent]
             if t == "assistant":
@@ -822,10 +987,21 @@ def run_claude(prompt, task):
     extra = {"advisorModel": s.get("advisor") if s.get("advisor") in ADVISORS else "off"}  # overrides ~/.claude/settings.json
     if s.get("fast_mode"):
         extra["fastMode"] = True
+    # Ultracode (the key on the page, /ultracode, or the word in his message for one job): Claude Code's workflows are
+    # switched on for this run and Pepa is told to plan and run a team of agents for every real task. Only here:
+    # quick replies, triage, compaction and helper runs never get it.
+    uc = bool(s.get("ultracode")) or bool(UC_WORD.search(task or ""))
+    if "\n[Kumar cancelled this job at " in prompt:  # the short report after a cancel needs no team
+        uc = False
+    if uc:
+        extra.update(enableWorkflows=True, ultracode=True,
+                     workflowSizeGuideline=s.get("workflow_size") if s.get("workflow_size") in WF_SIZES else "small")
+    with live_lock:
+        live["ultracode"] = uc
     cmd += ["--settings", json.dumps(extra)]
     cmd += toolkit_args(s)
     log(f"claude run: model={s['main_model']} effort={s.get('effort')} advisor={s.get('advisor')} fast={bool(s.get('fast_mode'))} "
-        f"{'new' if new else 'resume'} session")
+        f"{'ultracode (' + extra['workflowSizeGuideline'] + ') ' if uc else ''}{'new' if new else 'resume'} session")
     ctx = {"tools": 0, "result": None, "limited": False, "context": None, "compact": None}
     err_offset = STDERR_LOG.stat().st_size if STDERR_LOG.exists() else 0
     errf = open(STDERR_LOG, "a")
@@ -853,10 +1029,19 @@ def run_claude(prompt, task):
             handle_event(e, ctx)
         except Exception:
             log("event error:", traceback.format_exc()[-400:])
+        for early in ctx.pop("interim", None) or []:  # an answer from a turn that isn't the run's last one
+            try:
+                if early.strip() and early not in ctx.setdefault("said", []) and not job["stopped"]:  # not after /stop
+                    ctx["said"].append(early)
+                    deliver(early, job.get("source") or "web")
+            except Exception:
+                log("interim answer failed:", traceback.format_exc()[-400:])
     proc.wait()
     errf.close()
     job["proc"] = None
     res = ctx["result"]
+    if res and not res.get("is_error") and res.get("result") in ctx.get("said", []):
+        res = ctx["result"] = {**res, "result": ""}  # already delivered while background work was still going
     if ctx["context"]:
         cw = 0
         for u in ((res or {}).get("modelUsage") or {}).values():
@@ -872,7 +1057,9 @@ def run_claude(prompt, task):
         record_usage("main", "claude", task, res, {"session": sid, "tools": ctx["tools"],
                      "advisor": settings().get("advisor"), "advisor_calls": live["advisor"]["calls"],
                      "advisor_secs": live["advisor"]["total_secs"],
-                     "helper_tokens": sum(h["tokens"] for h in live["helpers"].values() if h["job_id"] == live["job_id"])})
+                     "ultracode": bool(live.get("ultracode")),
+                     "helper_tokens": sum(h["tokens"] for h in live["helpers"].values()
+                                          if h["job_id"] == live["job_id"] and not h.get("parent"))})  # a workflow's total already counts its agents
     with live_lock:  # anything still marked running is over now
         for h in live["helpers"].values():
             if h["status"] == "running" and h["job_id"] == live["job_id"]:
@@ -1064,7 +1251,15 @@ def fallback_status(force=False):
         has_key = bool(os.environ.get("GEMINI_API_KEY")) or (ROOT / "secrets" / "gemini-api-key").exists()
         gem["ready"] = has_key
         gem["detail"] = "API key set" if has_key else "needs an API key in ~/pepa/secrets/gemini-api-key"
-    _fb_cache.update(t=time.time(), v={"gpt": gpt, "gemini": gem})
+    loc = {"installed": Path(LLM).exists(), "ready": False, "detail": "not set up"}
+    if loc["installed"]:
+        try:
+            out = subprocess.run([LLM, "check"], capture_output=True, text=True, timeout=10, env=env)
+            loc["ready"] = out.returncode == 0
+            loc["detail"] = (out.stdout + out.stderr).strip()[:160] or "unknown"
+        except Exception as e:
+            loc["detail"] = str(e)[:120]
+    _fb_cache.update(t=time.time(), v={"gpt": gpt, "gemini": gem, "local": loc})
     return _fb_cache["v"]
 
 
@@ -1110,6 +1305,27 @@ def run_fallback(provider, prompt, task):
         if s.get("gpt_model"):
             cmd += ["-m", s["gpt_model"]]
         cmd += ["-"]
+    elif provider == "local":
+        # Qwen4 on this machine: start llama-server if needed (loading takes a minute or two), then Codex CLI
+        # drives it as a custom provider, so it gets the same tools (shell, files) as the GPT backup.
+        with live_lock:
+            live.update(provider=provider, model=LLM_ALIAS, phase="working", doing="Loading the local brain (Qwen4)…")
+        try:
+            up = subprocess.run([LLM, "start"], capture_output=True, text=True, timeout=1000, env=env)
+        except subprocess.TimeoutExpired:
+            up = None
+        if job["stopped"]:
+            errf.close()
+            return None, "stopped"
+        if not up or up.returncode != 0:
+            errf.close()
+            return None, "local brain didn't start: " + ((up.stdout + up.stderr).strip()[-300:] if up else "timed out")
+        cmd = [CODEX, "exec", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+               "-C", str(WORKSPACE), "--add-dir", str(HOME), "-o", str(out_file),
+               "-c", 'model_provider="pepa-local"',
+               "-c", 'model_providers.pepa-local={name="Pepa local (llama.cpp)", base_url="%s", wire_api="responses"}' % LLM_URL,
+               "-c", "model_context_window=%s" % os.environ.get("PEPA_LLM_CTX", "32768"),
+               "-m", LLM_ALIAS, "-"]
     else:
         cmd = [GEMINI, "-p", "Follow the instructions in the input above.", "-o", "json",
                "--approval-mode", "yolo", "--skip-trust", "--include-directories", str(HOME)]
@@ -1123,7 +1339,7 @@ def run_fallback(provider, prompt, task):
     except FileNotFoundError:
         pass
     with live_lock:
-        live.update(provider=provider, model=s.get(f"{provider}_model") or f"{provider} default", phase="working",
+        live.update(provider=provider, model=LLM_ALIAS if provider == "local" else s.get(f"{provider}_model") or f"{provider} default", phase="working",
                     doing=f"Working on the {provider.upper()} backup brain…")
     started = time.time()
     proc = subprocess.Popen(cmd, cwd=WORKSPACE, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errf,
@@ -1135,7 +1351,7 @@ def run_fallback(provider, prompt, task):
     if job["stopped"]:
         return None, "stopped"
     reply, stats = "", None
-    if provider == "gpt":
+    if provider in ("gpt", "local"):
         reply = out_file.read_text().strip() if out_file.exists() else ""
     else:
         try:
@@ -1145,7 +1361,7 @@ def run_fallback(provider, prompt, task):
         except Exception:
             reply = (out or "").strip()
     record_usage("main", provider, task, None, {"duration_ms": int((time.time() - started) * 1000),
-                                                "model": s.get(f"{provider}_model") or "default",
+                                                "model": LLM_ALIAS if provider == "local" else s.get(f"{provider}_model") or "default",
                                                 "stats": stats if isinstance(stats, dict) else None})
     if proc.returncode != 0 or not reply:
         tail = stderr_since(err_offset).strip()
@@ -1154,17 +1370,29 @@ def run_fallback(provider, prompt, task):
 
 
 # ---------------- jobs ----------------
+VOICE_HEAD = ("[Kumar is talking to you out loud through the mic in the Control Room on his PC, {t} Asia/Colombo. His words "
+              "reached you through speech-to-text, and your answer is shown in the chat and read aloud to him in your voice.] "
+              "This is a spoken back-and-forth, so talk like yourself, not like a report: usually one to three short "
+              "sentences, everyday words, and no Markdown, lists, tables, links, code or emoji in what you say. If he asks "
+              "for real work, do it as usual, then say the gist in a sentence or two; long details, code and file paths "
+              "can follow after a blank line (only the start is read aloud, the rest stays on his screen). Speech-to-text "
+              "mishears sometimes: if something sounds off, ask the way a friend would instead of guessing. Before you "
+              "send, post, delete, pay, buy, book, call or push anything because of something he said here, say plainly "
+              "what you're about to do and wait for a clear yes in his next message: a misheard sentence must never do "
+              "something that can't be undone. Answer in the language he spoke; for Sinhala use everyday spoken Sinhala "
+              "in Sinhala script (this PC has no Sinhala voice yet, so a Sinhala answer is shown, not read aloud).")
 HEADERS = {
     "telegram": "[Telegram from Kumar, {t} Asia/Colombo]",
     "web": "[Web chat from Kumar, {t} Asia/Colombo] (the web page renders Markdown)",
     "whatsapp": "[WhatsApp from Kumar, {t} Asia/Colombo] (WhatsApp: plain text; *bold* and _italic_ only, no Markdown headings, tables or links in brackets)",
+    "voice": VOICE_HEAD,
 }
 
 
 def try_fallbacks(header, body, source, reason, only=None):
     """Run the job on the backup brains in order. Returns True if one answered."""
     st = fallback_status(force=True)
-    order = [only] if only else [p for p in settings().get("fallback_order", ["gpt", "gemini"]) if p in ("gpt", "gemini")]
+    order = [only] if only else [p for p in settings().get("fallback_order", ["gpt", "gemini"]) if p in BACKUPS]
     for prov in order:
         if not st.get(prov, {}).get("ready"):
             log(f"fallback {prov} not ready: {st.get(prov, {}).get('detail')}")
@@ -1187,9 +1415,16 @@ KEPT_META = ("system", "scheduled", "since")  # what a resumed job still needs t
 
 
 def run_job(body, source, force_provider=None, meta=None):
+    if is_off():  # shut down between the claim and the start (or a queued item): let go of it, run nothing
+        with lock:
+            job.update(task=None, source=None, started=None, provider=None, claude_turn=False, cancel=None,
+                       changes_new=[], since=None)
+            job["queue"].clear()
+            save_queue()
+        return
     meta = meta or {}
     s = settings()
-    if not force_provider and s.get("brain") in ("gpt", "gemini"):
+    if not force_provider and s.get("brain") in BACKUPS:
         if fallback_status().get(s["brain"], {}).get("ready"):
             force_provider = s["brain"]
         else:
@@ -1200,6 +1435,7 @@ def run_job(body, source, force_provider=None, meta=None):
                provider=force_provider or "claude", changes=[], changes_new=[], cancel=None, since=meta["since"],
                claude_turn=False)
     live_reset(body, source, force_provider or "claude", s["main_model"])
+    helper_stops_clear()
     stop_evt = threading.Event()
     if source == "telegram" and telegram_enabled():
         threading.Thread(target=typing_loop, args=(stop_evt,), daemon=True).start()
@@ -1226,16 +1462,25 @@ def run_job(body, source, force_provider=None, meta=None):
                 say("Stopped.", source=source, role="system")
         elif force_provider:
             if not try_fallbacks(header, body, source, "Kumar asked for this brain", only=force_provider):
-                say(f"The {force_provider.upper()} brain isn't ready. Log in first (see Settings > Fallback).",
+                say(f"The {force_provider.upper()} brain isn't ready" + (" or failed (see Settings > Fallback)." if force_provider == "local" else ". Log in first (see Settings > Fallback)."),
                     source=source, role="system")
         else:
             carry = maybe_rotate_session(meta)  # once per job: a redo or a cancel report stays in this session
-            prompt = carry + side_notes() + header + bg_note() + "\n" + body
+            qnote, qnotes = queue_notes()
+            bnote, bnotes = bot_notes()
+            prompt = carry + side_notes() + bnote + qnote + header + bg_note() + "\n" + body
             cancelled = False
             with lock:
                 job["claude_turn"] = True
             while True:
                 reply, err, ctx = run_claude(prompt, body)
+                if qnotes and err is not None:  # stopped, down or at its limit: tell her (maybe again) next time
+                    state["queue_notes"] = qnotes + state.get("queue_notes", [])
+                    save_state()
+                if bnotes and err is not None:
+                    state["bot_notes"] = bnotes + state.get("bot_notes", [])
+                    save_state()
+                qnotes, bnotes = [], []
                 with lock:  # anything Kumar changed or cancelled while that run went on?
                     changes, cancel = list(job["changes_new"]), job["cancel"]
                     job["changes_new"].clear()
@@ -1258,7 +1503,9 @@ def run_job(body, source, force_provider=None, meta=None):
                 if state.get("running_job"):  # a restart mid-redo resumes the job with his changes
                     state["running_job"]["body"] = (meta.get("orig") or body) + changes_note(job["changes"])
                     save_state()
-                prompt = redo_prompt(body, meta, source, finished=err is None)
+                qnote, qnotes = queue_notes()  # what he removed or stopped meanwhile must reach the redo too
+                bnote, bnotes = bot_notes()
+                prompt = bnote + qnote + redo_prompt(body, meta, source, finished=err is None)
             if cancelled:
                 if err and err != "stopped":
                     say(f"Stopped. I couldn't put together what was finished: {err[:300]}", source=source, role="system")
@@ -1282,7 +1529,7 @@ def run_job(body, source, force_provider=None, meta=None):
                 elif eligible:
                     job["last_failed"] = (body, source)
                     say(f"Claude stopped part-way ({err[:200]}). Some steps already ran, so I didn't hand the job to a "
-                        "backup brain on my own. Send /gpt or /gemini to continue it there.", source=source, role="system")
+                        "backup brain on my own. Send /gpt, /gemini or /local to continue it there.", source=source, role="system")
                     schedule_limit_resume(body, source, meta)
                 else:
                     say(f"My brain (Claude) couldn't answer just now: {err[:500]}", source=source, role="system")
@@ -1308,6 +1555,10 @@ def run_job(body, source, force_provider=None, meta=None):
     state.pop("running_job", None)
     try:
         for r in live_feedback_leftovers():
+            if r.get("kind") == "note":  # a bot note she never saw: it goes with her next prompt, not into the queue
+                if not r.get("queue"):   # (a queue removal is already kept in queue_notes)
+                    state.setdefault("bot_notes", []).append(r.get("text", ""))
+                continue
             job["queue"].insert(0, ("[Kumar sent this while you were finishing the last job; it's feedback on that work, "
                                     "apply it]\n" + r.get("text", ""), r.get("source") or source))
     except Exception:
@@ -1472,8 +1723,15 @@ def cancel_prompt(body, cancel, source, finished):
 
 def command(text, source):
     """Slash commands shared by Telegram and the web page. Returns True if handled."""
+    if is_off():  # shut down: nothing is a command, nothing runs; he gets one fixed line
+        post("kumar", text.strip(), source=source)
+        off_reply(source)
+        return True
     t = text.strip()
     cmd = t.split()[0].split("@")[0].lower() if t.startswith("/") else ""
+    uc_said = re.fullmatch(r"(?i)(?:turn |switch |set )?ultracode (on|off)[.!]*", t)
+    if uc_said:
+        cmd, t = "/ultracode", "/ultracode " + uc_said.group(1).lower()
     if cmd == "/stop" or re.fullmatch(r"(?i)(stop|pepa stop|stop it|cancel)[.!]*", t):
         soft = cmd != "/stop" and smart_on()
         if soft and job["task"] is None and not state.get("limit_resume") and bg_running_count():
@@ -1481,7 +1739,11 @@ def command(text, source):
         post("kumar", t, source=source)
         drop_inbox()
         if soft and job["task"] is not None:
-            threading.Thread(target=cancel_job, args=(t, source, "Okay, stopping."), daemon=True).start()
+            if job_helpers():
+                # this job has squad helpers (working or finished): he may mean one part, so work out which
+                threading.Thread(target=stop_asked, args=(t, source), daemon=True).start()
+            else:
+                threading.Thread(target=cancel_job, args=(t, source, "Okay, stopping."), daemon=True).start()
             return True
         dropped = cancel_limit_resume()
         lost = queued_scheduled()
@@ -1506,7 +1768,7 @@ def command(text, source):
         post("kumar", t, source=source)
         say(f"Working on (since {job['started']}): {job['task'][:300]}" if job["task"] else "Free. Nothing running.",
             source=source, role="system")
-    elif cmd in ("/gpt", "/gemini"):
+    elif cmd in ("/gpt", "/gemini", "/local"):
         post("kumar", t, source=source)
         prov = cmd[1:]
         rest = t[len(cmd):].strip()
@@ -1526,7 +1788,7 @@ def command(text, source):
         with lock:
             busy = job["task"] is not None
             if busy:
-                job["queue"].append((t, source))
+                job["queue"].append(qitem(t, source))
                 save_queue()
             else:
                 job["task"] = t
@@ -1543,6 +1805,28 @@ def command(text, source):
                 source=source, role="system")
         else:
             say(f"Advisor: {settings().get('advisor')}. Use /advisor fable, opus, sonnet or off.", source=source, role="system")
+    elif cmd == "/ultracode":
+        post("kumar", text.strip(), source=source)
+        arg = (t.split()[1].lower() if len(t.split()) > 1 else "")
+        s = settings()
+        if arg in WF_SIZES:
+            s = save_settings({"workflow_size": arg})
+            say(f"Ultracode team size set to {arg}. Ultracode itself is {'on' if s.get('ultracode') else 'off'}.",
+                source=source, role="system")
+        elif arg in ("on", "off", ""):
+            on = (not s.get("ultracode")) if arg == "" else arg == "on"
+            s = save_settings({"ultracode": on})
+            if not on:
+                say("Ultracode off. I'm back to working the normal way.", source=source, role="system")
+            else:
+                say(f"Ultracode on (team size: {s.get('workflow_size', 'small')}). From the next job I plan and run a team "
+                    "of agents for every real task. It is slower and uses your limits much faster, so switch it off "
+                    "with /ultracode off when you don't need it."
+                    + ("" if s.get("brain", "claude") == "claude" else " It only works on Claude, and the brain is set to "
+                       f"{s['brain'].upper()} right now."), source=source, role="system")
+        else:
+            say("Use /ultracode on, /ultracode off, or /ultracode small, medium or large (team size). "
+                "The word ultracode inside a message switches it on for that one job.", source=source, role="system")
     elif cmd == "/start":
         say("Pepa here 🌶️", source=source)
     else:
@@ -1578,6 +1862,8 @@ def live_feedback_leftovers():
 
 def submit_now(body, source):
     """The old way (smart interrupts off): run it, or quick-reply and maybe queue it."""
+    if is_off():
+        return off_reply(source)
     with lock:
         busy = job["task"] is not None
         if not busy:
@@ -1603,7 +1889,7 @@ def submit_now(body, source):
         else:
             queue_it = True
     if queue_it:
-        reply = queue_or_start(body, source, reply) or reply
+        reply = queue_or_start(body, source, reply, via=s.get("quick_replies", True) or None) or reply
     if reply:
         say(reply, source=source, kind="quick")
 
@@ -1630,6 +1916,8 @@ def save_inbox():
 def submit(body, source, files=()):
     """A new message from Kumar (already logged). He often sends a few short ones in a row, so wait until he
     pauses and act on them together: one job, one change, one answer."""
+    if is_off():
+        return off_reply(source)
     if not smart_on():
         return submit_now(body, source)
     with inbox["cv"]:
@@ -1657,6 +1945,8 @@ def inbox_loop():
             while inbox["items"]:  # wait for a pause in his typing (shorter when Pepa is free)
                 g = max(0.0, float(settings().get("gather_secs") or 0))
                 quiet = g if job["task"] is not None else min(g, 3.0)
+                if inbox["items"][-1][1] == "voice":  # spoken: he said it in one go and waits to hear back
+                    quiet = 0.3
                 first, last = inbox["items"][0][2], inbox["items"][-1][2]
                 rem = min(last + quiet, first + GATHER_CAP) - time.time()
                 if rem <= 0:
@@ -1677,8 +1967,17 @@ def inbox_loop():
                 save_inbox()
 
 
-def queue_or_start(body, source, reply, front=False, meta=None):
-    """Queue new work behind the current job (or start it if Pepa just became free). Returns the line to send."""
+def qitem(body, source, meta=None, via=None):
+    """A queue entry: (body, source, forced brain, meta). The meta carries when it joined the queue and which model
+    put it there (None = the bot itself, or no quick model was involved), for the Queue window."""
+    return (body, source, None, {**(meta or {}), "queued": now_iso(), "via": via})
+
+
+def queue_or_start(body, source, reply, front=False, meta=None, via=True):
+    """Queue new work behind the current job (or start it if Pepa just became free). Returns the line to send.
+    via: the model that decided to queue it (True = the quick model, as usual; None = no model had a say)."""
+    if is_off():
+        return OFF_LINE
     with lock:
         if job["task"] is None:
             job["task"] = body
@@ -1687,13 +1986,15 @@ def queue_or_start(body, source, reply, front=False, meta=None):
         if not front and len(job["queue"]) >= int(settings().get("max_queue", 5)):
             return (f"My queue is full ({len(job['queue'])} waiting), so I couldn't add this one. "
                     "Send it again when I've finished, or /stop to clear the queue.")
-        item = (body, source, None, meta or {})
+        item = qitem(body, source, meta, settings()["side_model"] if via is True else via or None)
         job["queue"].insert(0, item) if front else job["queue"].append(item)
         save_queue()
     return reply
 
 
 def handle_batch(body, source):
+    if is_off():
+        return off_reply(source)
     pend = dict(pending_q) if pending_q and time.time() - pending_q["t"] < UNCLEAR_TTL else None
     run_body = body + (f"\n\n[Earlier, while you were busy, Kumar sent: \"{pend['body']}\" and you asked him: "
                        f"\"{pend['question']}\". This message may be his answer; if so, act on that earlier message as "
@@ -1712,8 +2013,8 @@ def handle_batch(body, source):
     finally:
         side["busy"] -= 1
     if d is None:  # the quick model is down or confused: the old safe way
-        say(queue_or_start(body, source, "I'm in the middle of a job, so I added this to the queue for right after it."),
-            source=source, kind="quick")
+        say(queue_or_start(body, source, "I'm in the middle of a job, so I added this to the queue for right after it.",
+                           via=None), source=source, kind="quick")
         return
     if pend and d.get("uses_pending"):
         body = f"{pend['body']}\n[Kumar, answering \"{pend['question']}\": {body}]"
@@ -1723,10 +2024,11 @@ def handle_batch(body, source):
     if d.get("clear_queue") is True and kind in ("cancel", "chat"):
         lost = queued_scheduled()
         with lock:
-            n = len(job["queue"])
+            gone = list(job["queue"])
             job["queue"].clear()
             save_queue()
-        log(f"queue cleared by Kumar ({n} item(s))")
+        log(f"queue cleared by Kumar ({len(gone)} item(s))")
+        queue_dropped(gone)  # the main session gets a note with her next prompt
         report_dropped(lost, source)
     log(f"busy message: {kind}{' (other job)' if d.get('target') == 'other' else ''}"
         f"{' parallel' if d.get('parallel') else ''}: {one_line(body, 80)}")
@@ -1735,6 +2037,10 @@ def handle_batch(body, source):
     elif kind == "unclear":
         pending_q.update(body=body, source=source, question=reply, t=time.time())
         say(reply, source=source, kind="quick")
+    elif kind == "cancel" and picked_helper(d):
+        stop_helper(picked_helper(d), body, source, reply)
+    elif helper_unpicked(d):  # "one part", but not which: ask, never stop the whole job on a guess
+        ask_which_part(body, source)
     elif kind == "cancel":
         cancel_job(body, source, reply)
     elif kind == "change" and d.get("target") == "other":  # about earlier work, not the run going on now
@@ -1749,7 +2055,7 @@ def handle_batch(body, source):
         say(queue_or_start(body, source, line), source=source, kind="quick")
 
 
-def triage_context(pend):
+def triage_context(pend, helpers=None):
     with live_lock:
         doing = live["doing"] or live["phase"]
         steps = [one_line(f"{x.get('name')} {x.get('target') or ''}", 90) for x in live["main_steps"][-6:]]
@@ -1774,6 +2080,11 @@ def triage_context(pend):
                  ("\n".join(bg_line(b) for b in owned) if owned else "- none"))
     if others:
         lines.append("Other background jobs still running from earlier work:\n" + "\n".join(bg_line(b) for b in others[:6]))
+    hs = job_helpers() if helpers is None else helpers
+    lines.append("Squad helpers (subagents) she started for this job. Each does its own part of the work, and one can "
+                 "be stopped without touching the others or the job. (H1, H2... are labels for your JSON answer only: Kumar "
+                 "never sees them, so in the reply name the part in plain words, e.g. \"the download site\".)\n"
+                 + ("\n".join(helper_line(h) for h in hs[-10:]) if hs else "- none"))
     if job["queue"]:
         lines.append("Waiting in her queue: " + " | ".join(one_line(q[0], 100) for q in job["queue"][:5]))
     if pend:
@@ -1783,22 +2094,32 @@ def triage_context(pend):
     return "\n\n".join(lines)
 
 
-def triage(text, pend=None):
-    """Sort a message Kumar sent while Pepa is busy. Returns {kind, target, parallel, uses_pending, reply} or None."""
+def triage(text, pend=None, stop=False):
+    """Sort a message Kumar sent while Pepa is busy. Returns {kind, target, parallel, uses_pending, reply} or None.
+    stop: the message is a bare "stop" / "stop it" (command() sends it here when squad helpers are working)."""
+    helpers = job_helpers()
     prompt = (
         "You sort Kumar's messages for Agent Pepa (she/her), his personal AI assistant. Pepa is busy on a job, and Kumar "
         "just sent the message at the end. Decide what kind of message it is and write the one short line Pepa sends "
-        "back straight away.\n\n" + triage_context(pend) +
+        "back straight away.\n\n" + triage_context(pend, helpers) +
         f"\n\nKumar's new message (several messages in a row are joined; treat them as one instruction):\n<<<\n{text}\n>>>\n\n"
         "Kinds:\n"
         "- \"change\": a correction or change to the job she is doing now (\"say it like this\", \"use a different word\", "
         "\"make it shorter\", \"no, the other font\"), including a fix to one of that job's background jobs. Pepa will stop "
         "and redo only what it affects. If it is a change to earlier, finished work or to one of the OTHER background "
         "jobs, it is still \"change\" but set \"target\": \"other\".\n"
-        "- \"cancel\": he wants the current job stopped or dropped (\"stop\", \"stop the works\", \"sorry, don't do "
-        "that\", \"forget it\").\n"
+        "- \"cancel\": he wants work stopped or dropped (\"stop\", \"stop the works\", \"sorry, don't do that\", "
+        "\"forget it\"). Work out WHAT he wants stopped. If it is only the part one squad helper is doing (he names it, "
+        "or he was just asking or complaining about it in the recent chat, so \"it\" / \"that\" means that part), set "
+        "\"target\": \"helper\" and \"helper\": that helper's number (H2 -> 2). Only that helper stops; the job and the "
+        "other helpers keep going, and the reply says both: what stops and what keeps going. If that helper has "
+        "already finished, still answer this way and say in the reply that it had already finished and won't be "
+        "continued. Use \"target\": \"current\" only when he means the whole job. If helpers are working and you can't "
+        "tell which he means, it is \"unclear\": ask \"only <that part>, or everything?\".\n"
         "- \"chat\": a quick question or comment that needs no action (\"how long left?\", \"nice\", \"thanks\"). The reply "
-        "is the answer itself (1-2 sentences), from what you can see above; don't invent progress you can't see.\n"
+        "is the answer itself (1-2 sentences), from what you can see above; don't invent progress you can't see. "
+        "Before you say Pepa is NOT doing something, check the squad helpers and background jobs above: work a helper "
+        "is doing or has done in this job IS her work. Something missing from the queue can still be running there.\n"
         "- \"new\": new work, not about the current job. \"parallel\": true only if it is small and quick (a short answer "
         "that needs a look-up, a file read or a quick note) AND it can't clash with the current job: it doesn't touch the "
         "current job's files or background jobs, needs no GPU, render, narration, browser or desktop, and doesn't change "
@@ -1811,11 +2132,14 @@ def triage(text, pend=None):
         "or with \"chat\" when he only wants the queue emptied.\n"
         + ("If his message answers Pepa's earlier question, set \"uses_pending\": true and judge his EARLIER message in "
            "the light of this answer (the kind is what that earlier message turns out to be).\n" if pend else "") +
+        ("His message is a plain stop. It is never \"chat\", \"new\" or \"change\": answer \"cancel\" (one helper, or "
+           "the whole job) or \"unclear\".\n" if stop else "") +
         "\nThe reply: ONE short line in the language Kumar used (Sinhala if he wrote Sinhala), saying what Pepa decided, "
         "e.g. \"Got it, stopping and redoing the voice with your change\", \"Okay, stopping the video\", \"Added to the "
         "queue, after the current video\", \"Doing that alongside the video\". Name the job briefly. No promises about "
         "timing.\n\nAnswer ONLY with JSON: {\"kind\": \"change|cancel|chat|new|unclear\", \"target\": \"current|other\", "
-        "\"parallel\": true|false, \"clear_queue\": true|false, \"uses_pending\": true|false, \"reply\": \"...\"}"
+        "\"helper\": number or null, \"parallel\": true|false, \"clear_queue\": true|false, \"uses_pending\": true|false, "
+        "\"reply\": \"...\"}\n(\"target\" is \"helper\" only with \"cancel\".)"
     )
     try:
         r = subprocess.run([CLAUDE, "-p", "--output-format", "json", "--model", settings()["side_model"], "--tools", "",
@@ -1831,6 +2155,7 @@ def triage(text, pend=None):
         d["reply"] = one_line(str(d.get("reply") or ""), 600)
         if d["kind"] not in KINDS or not d["reply"]:
             raise ValueError(f"bad triage answer: {m.group(0)[:200]}")
+        d["_helpers"] = helpers  # the list its "helper" number points into
         return d
     except Exception as e:
         log("triage failed:", repr(e)[:300])
@@ -1890,8 +2215,161 @@ def cancel_job(text, source, reply):
             source=source, role="system")
 
 
+# ---------------- stopping ONE squad helper, and notes for a run that is going on ----------------
+HELPER_STOPS = STATE_DIR / "helper-stops.json"   # read by bin/pepa-feedback-hook (PreToolUse)
+
+
+def job_helpers():
+    """The squad helpers (subagents) the current job started, oldest first, numbered for the triage."""
+    if job["task"] is None:
+        return []
+    with live_lock:
+        cur = live["job_id"]
+        hs = [h for h in live["helpers"].values() if h["job_id"] == cur and h.get("type") not in ("workflow", "workflow agent")]
+        return [{"n": i, "id": h["id"], "task_id": h.get("task_id"), "description": h["description"],
+                 "status": h["status"], "started": h["started"][11:16], "ended": (h.get("ended") or "")[11:16],
+                 "doing": h.get("doing") or "", "stop_asked": bool(h.get("stop_asked"))} for i, h in enumerate(hs, 1)]
+
+
+def helper_line(h):
+    st = ("working" + (f", now: {one_line(h['doing'], 80)}" if h["doing"] else "") if h["status"] == "running"
+          else {"completed": "finished", "killed": "stopped"}.get(h["status"], h["status"]) + (f" {h['ended']}" if h["ended"] else ""))
+    return (f"- H{h['n']} \"{one_line(h['description'], 100)}\" (started {h['started']}; {st}"
+            + ("; Kumar already asked to stop it" if h["stop_asked"] else "") + ")")
+
+
+def picked_helper(d):
+    """The helper a triage answer wants stopped ({"kind": "cancel", "target": "helper", "helper": N}), or None."""
+    if not d or d.get("kind") != "cancel" or str(d.get("target") or "").lower() != "helper":
+        return None
+    m = re.search(r"\d+", str(d.get("helper")))
+    return next((h for h in d.get("_helpers") or [] if m and h["n"] == int(m.group(0))), None)
+
+
+def helper_unpicked(d):
+    """The triage said he means ONE part (target "helper") but named none we know."""
+    return bool(d and d.get("kind") == "cancel" and str(d.get("target") or "").lower() == "helper" and not picked_helper(d))
+
+
+def ask_which_part(text, source):
+    names = [f"\"{one_line(h['description'], 60)}\"" for h in job_helpers() if h["status"] == "running"][:4]
+    q = ("Which part should I stop: " + ", ".join(names) + ", or everything?" if names else
+         "Do you want me to stop the whole job, or only one part of it? Tell me which.")
+    pending_q.update(body=text, source=source, question=q, t=time.time())
+    say(q, source=source, kind="quick")
+
+
+def live_note(text, queue=False):
+    """A note from the bot for main Pepa. While a Claude run is going she gets it after her next step (the
+    PostToolUse hook); otherwise, or if that run ends first, with her next prompt (bot_notes)."""
+    if job["task"] is not None and job["claude_turn"]:
+        import fcntl
+        with open(LIVE_FEEDBACK, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            fh.write(json.dumps({"t": datetime.now().strftime("%H:%M"), "source": "bot", "kind": "note", "queue": queue,
+                                 "text": text, "seen": False}, ensure_ascii=False) + "\n")
+    elif not queue:  # (a queue removal is kept in queue_notes already)
+        state.setdefault("bot_notes", []).append(text)
+        del state["bot_notes"][:-12]
+        save_state()
+
+
+def bot_notes():
+    """Notes main Pepa hasn't seen yet, for the start of her next prompt. Returns (text, notes), like queue_notes."""
+    notes = state.pop("bot_notes", None)
+    if not notes:
+        return "", []
+    save_state()
+    return ("[Notes from your bot about things Kumar did while you worked. Nothing to answer here.\n"
+            + "\n".join(f"- {n}" for n in notes) + "]\n"), notes
+
+
+def helper_stop_mark(task_id, description, text):
+    """Have the hook refuse this helper's tool calls from now on (entries older than two days are dropped)."""
+    with file_lock:
+        try:
+            stops = json.loads(HELPER_STOPS.read_text())
+        except Exception:
+            stops = {}
+        old = (datetime.now() - timedelta(days=2)).isoformat()
+        stops = {k: v for k, v in stops.items() if str(v.get("at", "")) >= old}
+        stops[task_id] = {"at": now_iso(), "t": datetime.now().strftime("%H:%M"), "text": text[:300], "description": description}
+        tmp = HELPER_STOPS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(stops, ensure_ascii=False))
+        tmp.replace(HELPER_STOPS)
+
+
+def helper_stops_clear():
+    """A new job starts: earlier stop marks end here (no helper outlives the run it was stopped in, and Pepa has
+    the note). Without this a helper Kumar stopped could never be picked up again, even when he asks for it."""
+    with file_lock:
+        try:
+            if HELPER_STOPS.exists():
+                HELPER_STOPS.unlink()
+        except OSError:
+            pass
+
+
+def stop_helper(h, text, source, reply=None):
+    """Kumar stopped ONE squad helper. The job and its other helpers keep going: nothing is killed here. That
+    helper's tool calls are refused from now on (the hook), and main Pepa is told so she doesn't start it again."""
+    with live_lock:
+        lh = live["helpers"].get(h["id"])
+        running = bool(lh and lh["status"] == "running")
+        tid = (lh or h).get("task_id")
+        if running:
+            lh["stop_asked"] = now_iso()
+            lh["doing"] = "Stopping: Kumar asked"
+            lh["steps"].append({"t": now_iso(), "kind": "note", "text": f"Kumar asked to stop this helper: {text[:300]}"})
+    name, at = one_line(h["description"], 100), datetime.now().strftime("%H:%M")
+    if running:
+        if tid:
+            helper_stop_mark(tid, h["description"], text)
+        live_note(f"Kumar stopped ONE of your squad helpers at {at}: \"{name}\"" + (f" (agent id {tid})" if tid else "") +
+                  f". His words: \"{one_line(text, 200)}\". He means only that part, not the job. If it is still running, "
+                  "stop it now (TaskStop), don't start it again and don't do its work yourself. Keep everything else "
+                  "going: the job and the other helpers. In your final reply, tell him in one line that this part was "
+                  "stopped and what it left behind.")
+    else:
+        live_note(f"At {at} Kumar said \"{one_line(text, 200)}\" about your squad helper \"{name}\", which had already "
+                  "finished. He doesn't want that part: leave what it made as it is, don't continue it and don't build "
+                  "on it unless he asks again. Keep everything else going.")
+    log(f"helper stop ({'running' if running else 'already finished'}): {name}")
+    say(reply or (f"Okay, stopping only \"{name}\". The rest keeps going." if running else
+                  f"\"{name}\" had already finished, so I'm leaving it as it is. The rest keeps going."),
+        source=source, kind="quick")
+
+
+def stop_asked(text, source):
+    """A bare "stop" / "stop it" while squad helpers are working. It may mean one of them (the thing he was just
+    asking about) and not the whole job, so the quick model reads the chat first. A stop must always stop: if the
+    quick model is down or gives anything but a clear answer, the whole job is cancelled as before."""
+    side["busy"] += 1
+    try:
+        d = triage(text, None, stop=True)
+    except Exception:  # whatever goes wrong here, his stop still stops the job
+        log("stop triage failed:", traceback.format_exc()[-400:])
+        d = None
+    finally:
+        side["busy"] -= 1
+    h = picked_helper(d)
+    log(f"stop while helpers work: {d['kind'] if d else 'triage failed'}"
+        f"{' (helper: ' + one_line(h['description'], 60) + ')' if h else ''}")
+    if h:
+        stop_helper(h, text, source, d["reply"])
+    elif helper_unpicked(d):
+        ask_which_part(text, source)
+    elif d and d["kind"] == "unclear":
+        pending_q.update(body=text, source=source, question=d["reply"], t=time.time())
+        say(d["reply"], source=source, kind="quick")
+    else:
+        cancel_job(text, source, d["reply"] if d and d["kind"] == "cancel" else "Okay, stopping.")
+
+
 # ---------------- helper runs: small, unrelated work done alongside the main job ----------------
 def start_side_job(body, source):
+    if is_off():
+        return False
     with lock:
         if side_job["task"] is not None:
             return False
@@ -2010,6 +2488,9 @@ def handle_telegram(msg):
     if user_id not in ALLOWED or msg["chat"].get("type") != "private":
         log("ignored message from", user_id, msg["chat"].get("type"))
         return
+    if is_off():
+        post("kumar", (msg.get("text") or "").strip() or "[file]", source="telegram")
+        return off_reply("telegram")
     text = (msg.get("text") or "").strip()
     if text and command(text, "telegram"):
         return
@@ -2046,12 +2527,364 @@ def telegram_loop():
                 log("handle failed:", traceback.format_exc())
 
 
+# ---------------- the power key: shut down / START ----------------
+# One key on the page stops everything: the running job, helper runs, the queue, gathered messages, waiting resumes,
+# scheduled items and her background jobs. While the file below exists NOTHING starts (jobs, quick replies, schedules,
+# resumes), whoever asks, until Kumar presses START on the page. The file survives a restart of the bot.
+OFF_FILE = STATE_DIR / "power-off"
+OFF_LINE = "I'm shut down. Open the Control Room on the PC and press START."
+power = {"off": OFF_FILE.exists(), "said": {}, "busy": False}
+MODEL_CLIS = {"claude", "codex", "gemini"} | {os.path.basename(x) for x in (CLAUDE, CODEX, GEMINI)}
+
+
+def is_off():
+    return power["off"]
+
+
+class _Popen(subprocess.Popen):
+    """The last line of defence while she's shut down: no model process can start, whoever asks."""
+    def __init__(self, args, *a, **k):
+        first = args[0] if isinstance(args, (list, tuple)) and args else args
+        if power["off"] and os.path.basename(str(first)) in MODEL_CLIS and "--version" not in list(args)[1:2]:
+            raise RuntimeError("Pepa is shut down: no model run")
+        super().__init__(args, *a, **k)
+
+
+subprocess.Popen = _Popen
+
+
+def off_info():
+    try:
+        return json.loads(OFF_FILE.read_text())
+    except Exception:
+        return {}
+
+
+def off_reply(source):
+    """He wrote or spoke to her while she's off: one fixed line, no model. At most once a minute on Telegram/WhatsApp."""
+    if source in ("telegram", "whatsapp", "notify"):
+        if time.time() - power["said"].get(source, 0) < 60:
+            return
+        power["said"][source] = time.time()
+    say(OFF_LINE, source=source, kind="quick")
+
+
+def power_off(source="web"):
+    """Shut down: mark it first (so nothing new can start), then stop everything that is running or waiting."""
+    with lock:
+        if power["off"] or power["busy"]:
+            return {"ok": True, "off": True}
+        power["busy"] = True
+        power["off"] = True
+    try:
+        OFF_FILE.write_text(json.dumps({"t": now_iso()}))
+    except Exception:
+        log("power: couldn't write", OFF_FILE)
+    log("power: shutting down (asked on", source + ")")
+    try:
+        was, waiting = job["task"], len(job["queue"])
+        drop_inbox()
+        pending_q.clear()
+        resumes = cancel_limit_resume()
+        lost = queued_scheduled()
+        job["last_failed"] = None
+        stop_job()                       # the main run, any helper run, and the whole queue
+        for x in lost:
+            SCHED.mark(x["id"], "dropped")
+        stopped = ([f"the job I was on ({one_line(was, 80)})"] if was else []) + \
+                  ([f"{waiting} waiting in my queue"] if waiting else []) + \
+                  ([f"{resumes} job(s) waiting for Claude's limit"] if resumes else [])
+        post("system", "Pepa is shut down. She does nothing until you press START."
+             + (" Stopped: " + "; ".join(stopped) + "." if stopped else ""), source="web")
+    except Exception:
+        log("power off failed part-way:", traceback.format_exc()[-600:])
+    threading.Thread(target=power_off_slow, daemon=True).start()
+    return {"ok": True, "off": True}
+
+
+def power_off_slow():
+    """The parts that take seconds: her background jobs and the bot's own speech worker."""
+    try:
+        names = []
+        for b in bg_list(2):
+            if b.get("status") == "running" and JOB_ID_RE.match(str(b.get("id") or "")):
+                try:
+                    subprocess.run([str(PEPA_JOB), "stop", b["id"]], capture_output=True, text=True, timeout=90,
+                                   env={**os.environ, "PEPA_STATE": str(STATE_DIR)})
+                    names.append(str(b.get("name") or b["id"]))
+                except Exception as e:
+                    log("power: couldn't stop background job", b.get("id"), e)
+        _bg_cache["t"] = 0
+        if names:
+            post("system", "Also stopped her background job" + ("s: " if len(names) > 1 else ": ") + ", ".join(names) + ".",
+                 source="web")
+        with sttw["lock"]:
+            stt_stop()
+    except Exception:
+        log("power off (slow part) failed:", traceback.format_exc()[-600:])
+    finally:
+        try:  # anything a turn that was already ending put back meanwhile
+            drop_inbox()
+            with lock:
+                job["queue"].clear()
+                save_queue()
+        except Exception:
+            pass
+        power["busy"] = False
+
+
+def power_on(source="web"):
+    """START: back on. What came due while she was off is reported, not run."""
+    with lock:
+        if not power["off"] or power["busy"]:
+            return {"ok": True, "off": power["off"], "busy": power["busy"]}
+        info = off_info()
+        power["busy"] = True          # still off while the missed items are swept, so the schedule loop can't run them
+    missed = []
+    try:
+        for item in SCHED.claim():
+            if item["kind"] == "remind":
+                SCHED.finish(item["id"], "missed")
+            else:
+                SCHED.mark(item["id"], "missed")
+            missed.append(one_line(item.get("name") or item.get("text") or item["id"], 60))
+    except Exception:
+        log("power on: schedule sweep failed:", traceback.format_exc()[-400:])
+    power["off"] = False
+    power["busy"] = False
+    try:
+        OFF_FILE.unlink()
+    except OSError:
+        pass
+    log("power: back on (asked on", source + ")")
+    since = str(info.get("t") or "")[11:16]
+    post("system", "Pepa is on again" + (f" (she was shut down at {since})" if since else "") + "."
+         + (" Not run while she was off: " + ", ".join(f"\"{m}\"" for m in missed) + "." if missed else ""), source="web")
+    return {"ok": True, "off": False, "missed": missed}
+
+
+# ---------------- voice: the mic key on the page ----------------
+# Kumar talks into the page's mic -> the clip is saved, turned into text on this PC (the same Whisper + Sinhala models
+# the WhatsApp calls use) and handed to Pepa as a "voice" message; her answer is read aloud on the page (Piper).
+STT_WORKER = ROOT / "whatsapp" / "stt-worker.py"
+PIPER = HOME / ".local/bin/piper"
+PIPER_VOICE = HOME / "models/piper/en_US-amy-medium.onnx"
+FFMPEG = shutil.which("ffmpeg", path=TOOL_PATH) or "ffmpeg"
+STT_IDLE = 300                 # the bot's own speech worker stops after this many quiet seconds (frees ~1.5 GB of GPU memory)
+MAX_VOICE = 60 * 1024 ** 2     # bytes per clip
+TTS_MAX = 700                  # characters of an answer that are read aloud; the rest stays on the screen
+sttw = {"proc": None, "lock": threading.Lock(), "last": 0.0}
+SINHALA_RE = re.compile(r"[඀-෿]")
+
+
+def stt_stop():
+    p, sttw["proc"] = sttw["proc"], None
+    if p and p.poll() is None:
+        try:
+            p.terminate()
+        except Exception:
+            pass
+
+
+def stt_idle_loop():
+    while True:
+        time.sleep(30)
+        if sttw["proc"] and time.time() - sttw["last"] > STT_IDLE and sttw["lock"].acquire(blocking=False):
+            try:
+                if sttw["proc"] and time.time() - sttw["last"] > STT_IDLE:
+                    log("voice: own speech worker idle, stopped")
+                    stt_stop()
+            finally:
+                sttw["lock"].release()
+
+
+def _stt_line(p, timeout):
+    """One JSON line from the speech worker, or None (it died or took too long)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if p.poll() is not None:
+            return None
+        ready, _, _ = select.select([p.stdout], [], [], 1.0)
+        if not ready:
+            continue
+        line = p.stdout.readline()
+        if not line:
+            return None
+        try:
+            return json.loads(line)
+        except Exception:
+            continue
+    return None
+
+
+def stt_own(wav, timeout=150):
+    """The bot's own speech worker (started on first use: the two models take a few seconds to load)."""
+    with sttw["lock"]:
+        p = sttw["proc"]
+        if not p or p.poll() is not None:
+            nv = HOME / ".local/share/uv/tools/whisper-ctranslate2/lib/python3.14/site-packages/nvidia"
+            env = {**os.environ, "HF_HUB_OFFLINE": "1",
+                   "LD_LIBRARY_PATH": f"/usr/lib/wsl/lib:{nv}/cublas/lib:{nv}/cudnn/lib:" + os.environ.get("LD_LIBRARY_PATH", "")}
+            try:
+                p = subprocess.Popen([str(STT_WORKER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, text=True, bufsize=1, env=env, start_new_session=True)
+            except Exception as e:
+                return {"error": f"couldn't start the speech worker ({e.__class__.__name__})"}
+            sttw["proc"] = p
+            first = _stt_line(p, 240)
+            if not (first or {}).get("ready"):
+                stt_stop()
+                return {"error": "the speech-to-text models didn't load"}
+            log(f"voice: own speech worker ready (loaded in {first.get('load_seconds')} s)")
+        sttw["last"] = time.time()
+        if wav is None:  # warm-up only
+            return {"ready": True}
+        try:
+            p.stdin.write(json.dumps({"file": str(wav)}) + "\n")
+            p.stdin.flush()
+        except Exception as e:
+            stt_stop()
+            return {"error": f"the speech worker stopped ({e.__class__.__name__})"}
+        out = _stt_line(p, timeout)
+        sttw["last"] = time.time()
+        if out is None:
+            stt_stop()
+            return {"error": "speech-to-text took too long"}
+        return out
+
+
+def stt_warm():
+    """The mic was just opened: have a speech worker loaded by the time he stops talking."""
+    if is_off():
+        return "off"
+    r = wa_call("/stt", {"probe": True}, timeout=4)
+    if isinstance(r, dict) and r.get("ready"):
+        return "bridge"
+    p = sttw["proc"]
+    if p and p.poll() is None:
+        sttw["last"] = time.time()
+        return "own"
+    threading.Thread(target=stt_own, args=(None,), daemon=True).start()
+    return "loading"
+
+
+def stt(wav):
+    """Speech -> {"en", "si", "lang", "prob"}. The WhatsApp bridge keeps the models loaded for calls, so ask it first
+    (no extra GPU memory); if it isn't up, or is an older build without /stt, use the bot's own worker."""
+    r = wa_call("/stt", {"file": str(wav)}, timeout=100)
+    if isinstance(r, dict) and not r.get("error") and ("en" in r or "si" in r):
+        return {**r, "via": "bridge"}
+    r = stt_own(wav)
+    return {**r, "via": "own"}
+
+
+def voice_pick(r):
+    """(what he most likely said, the other model's version or ""). English model when it heard English, else Sinhala."""
+    en, si = str(r.get("en") or "").strip(), str(r.get("si") or "").strip()
+    if r.get("lang") == "en" or not si:
+        return en, (si if si != en else "")
+    return si, (en if en != si else "")
+
+
+def voice_take(clip, send=True):
+    """One clip from the page's mic -> text and, with send, a message to Pepa. Returns the JSON for the page."""
+    if is_off():  # shut down: nothing is listened to (the page shows the SHUT DOWN screen anyway)
+        clip.unlink(missing_ok=True)
+        return {"ok": False, "off": True, "error": "Pepa is shut down. Press START first."}
+    wav = clip.with_suffix(".stt.wav")
+    try:
+        r = subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", str(clip), "-ar", "16000", "-ac", "1", str(wav)],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not wav.exists() or wav.stat().st_size < 6400:  # under 0.2 s of sound
+            clip.unlink(missing_ok=True)
+            return {"ok": False, "error": "That recording was empty or couldn't be read."}
+        secs = round((wav.stat().st_size - 44) / 32000, 1)
+        t0 = time.time()
+        out = stt(wav)
+        took = round(time.time() - t0, 1)
+    finally:
+        wav.unlink(missing_ok=True)
+    if out.get("error") and not (out.get("en") or out.get("si")):
+        log("voice: speech-to-text failed:", out.get("error"))
+        return {"ok": False, "error": "Speech-to-text didn't work: " + str(out["error"])[:160]}
+    text, alt = voice_pick(out)
+    log(f"voice: {secs} s clip -> {len(text)} characters in {took} s via {out.get('via')} "
+        f"(language {out.get('lang')} {out.get('prob')})")
+    if not text:
+        clip.unlink(missing_ok=True)
+        return {"ok": False, "error": "I didn't catch any words. Try again, a bit closer to the mic."}
+    res = {"ok": True, "text": text, "lang": out.get("lang"), "seconds": secs, "took": took, "sent": False}
+    if not send:
+        return res
+    if is_off():  # shut down while this clip was being turned into text
+        return {"ok": False, "off": True, "error": "Pepa is shut down. Press START first."}
+    if command(text, "voice"):  # "stop", "cancel", "ultracode on" said out loud
+        return {**res, "sent": True, "command": True}
+    post("kumar", "🎤 " + text, source="voice")
+    note = "[spoken through the Control Room mic; speech-to-text, so words may be misheard"
+    if alt:
+        note += f"; the other speech model heard: \"{alt[:600]}\""
+    submit(f"{text} {note}; recording saved at {clip}]", "voice")
+    return {**res, "sent": True}
+
+
+def tts_clean(text):
+    """What to read aloud from one of Pepa's answers: no code, links, Markdown marks or emoji; long answers are cut."""
+    t = re.sub(r"^\s*SEND_FILE:.*$", " ", text or "", flags=re.M)
+    t = re.sub(r"```.*?(```|\Z)", " (the code is on your screen) ", t, flags=re.S)
+    t = re.sub(r"`([^`\n]*)`", r"\1", t)
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", " a link ", t)
+    t = re.sub(r"^\s*\|.*\|\s*$", " ", t, flags=re.M)                      # table rows
+    t = re.sub(r"^\s{0,3}(#{1,6}|[-*+•]|\d{1,2}[.)])\s+", "", t, flags=re.M)  # headings and list marks
+    t = re.sub(r"[*_#>~|\\]", " ", t)
+    t = re.sub(r"[\U0001F000-\U0001FAFF☀-➿️‍]", "", t)
+    t = re.sub(r"(?<![.!?:;,])[ \t]*\n+\s*", ". ", t.strip())
+    t = re.sub(r"\s+", " ", t).strip()
+    if len(t) > TTS_MAX:
+        cut = max(t.rfind(". ", 0, TTS_MAX), t.rfind("? ", 0, TTS_MAX), t.rfind("! ", 0, TTS_MAX))
+        t = (t[:cut + 1] if cut > TTS_MAX // 3 else t[:TTS_MAX].rsplit(" ", 1)[0] + ".") + " The rest is on your screen."
+    return t
+
+
+def tts_wav(text):
+    """Pepa's voice (Piper, English) for one answer -> (cached WAV path, the words) or (None, why not)."""
+    words = tts_clean(text)
+    if not re.search(r"\w", words):
+        return None, "nothing to say"
+    if len(SINHALA_RE.findall(words)) > len(words) * 0.15:
+        return None, "sinhala"
+    if not PIPER.exists() or not PIPER_VOICE.exists():
+        return None, "no voice installed"
+    d = MEDIA_CACHE / "tts"
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / (hashlib.sha1(words.encode()).hexdigest()[:20] + ".wav")
+    if not out.exists():
+        for old in d.glob("*.wav"):  # clips from before today
+            try:
+                if time.time() - old.stat().st_mtime > 86400:
+                    old.unlink()
+            except OSError:
+                pass
+        tmp = d / (out.stem + f".{os.getpid()}.{threading.get_ident()}.part")
+        r = subprocess.run([str(PIPER), "-m", str(PIPER_VOICE), "-f", str(tmp), "--length-scale", "0.95"],
+                           input=words, capture_output=True, text=True, timeout=120)
+        if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size < 1000:
+            tmp.unlink(missing_ok=True)
+            log("voice: piper failed:", (r.stderr or "")[-200:])
+            return None, "the voice program failed"
+        tmp.replace(out)
+    return out, words
+
+
 # ---------------- web page data ----------------
 def status():
     s = settings()
     ctxs = state.get("context") or {}
     return {"busy": job["task"] is not None, "task": (job["task"] or "")[:300], "since": job["started"],
             "source": job["source"], "queued": len(job["queue"]), "queue": [q[0][:200] for q in job["queue"]],
+            "queue_items": queue_items(),
             "side": side["busy"] > 0 or side_job["task"] is not None,
             "idle": job["task"] is None and side_job["task"] is None and not inbox["items"] and not inbox["working"],
             "session": state.get("session_id"), "model": s["main_model"],
@@ -2062,6 +2895,8 @@ def status():
             "effort": s.get("effort", ""), "fast_mode": s.get("fast_mode", False), "brain": s.get("brain", "claude"),
             "advisor": s.get("advisor", "off"), "last_compact": state.get("last_compact"),
             "auto_compact": s.get("auto_compact", 80), "compacting": live.get("phase") == "compacting",
+            "ultracode": bool(s.get("ultracode")), "workflow_size": s.get("workflow_size", "small"),
+            "off": is_off(), "off_since": off_info().get("t") if is_off() else None, "features": list(FEATURES),
             "zena": {"count": len(zena["active"]), "power": min(100, sum(i["weight"] for i in zena["active"]))}}
 
 
@@ -2081,6 +2916,7 @@ def live_view():
         el = int(time.time() - live["started_ts"]) if live["started_ts"] and job["task"] else 0
         out = {"phase": live["phase"] if job["task"] else "idle", "doing": live["doing"], "model": live["model"],
                "provider": live["provider"], "tools": live["tools"], "job_id": cur, "elapsed": el,
+               "ultracode": bool(live.get("ultracode")) and bool(job["task"]),
                "helpers": helpers, "main_steps": live["main_steps"][-40:]}
     out["bg_running"] = bg_running_count()
     with live_lock:
@@ -2996,7 +3832,9 @@ def untracked_procs():
 
 def queue_job(body, source, meta=None, front=False):
     """Hand work to Pepa from the bot itself (no quick reply, no queue limit)."""
-    item = (body, source, None, meta or {})
+    if is_off():
+        return log("shut down: dropped a job the bot wanted to start:", one_line(body, 120))
+    item = qitem(body, source, meta)
     with lock:
         if job["task"] is None:
             job["task"] = body
@@ -3006,21 +3844,68 @@ def queue_job(body, source, meta=None, front=False):
             save_queue()
 
 
-def queue_view():
-    """The work waiting behind the current job (for `pepa-queue` and the page)."""
+def queue_plan(body="", forced=None):
+    """The brain(s) a waiting task will run on as the settings stand now: the main one, its advisor, and the backups
+    that take over at a limit. Only what is already known about the backups is used (the page asks every second)."""
+    s = settings()
+    if _fb_cache["v"] is None and not _fb_cache.get("warming"):
+        _fb_cache["warming"] = True  # nobody has checked the backups since the bot started: once, in the background
+        threading.Thread(target=fallback_status, daemon=True).start()
+    fb = _fb_cache["v"] or {}
+
+    def other(p, role):
+        return {"role": role, "brain": p,
+                "model": {"gpt": s.get("gpt_model"), "gemini": s.get("gemini_model"), "local": LLM_ALIAS}.get(p) or ""}
+
+    brain = forced or s.get("brain", "claude")
+    if brain in BACKUPS and fb.get(brain, {}).get("ready"):
+        return [other(brain, "main")]
+    plan = [{"role": "main", "brain": "claude", "model": s["main_model"], "effort": s.get("effort")}]
+    if body.startswith("/compact"):
+        return plan
+    if s.get("advisor") in ADVISORS and s["advisor"] != "off":
+        plan.append({"role": "advisor", "brain": "claude", "model": s["advisor"]})
+    if s.get("fallback"):
+        plan += [other(p, "backup") for p in s.get("fallback_order", []) if p in BACKUPS and fb.get(p, {}).get("ready")]
+    return plan
+
+
+def queue_items():
+    """The waiting work, with what the Queue window shows for each: when it joined and how long ago (waited, in
+    seconds), which model put it there (via) and what will run it (plan)."""
     with lock:
         q = list(job["queue"])
     out = []
     for i, it in enumerate(q, 1):
         meta = it[3] if len(it) > 3 and isinstance(it[3], dict) else {}
+        try:
+            waited = max(0, int((datetime.now() - datetime.fromisoformat(meta["queued"])).total_seconds()))
+        except (KeyError, TypeError, ValueError):
+            waited = None  # queued before the time was recorded
         out.append({"n": i, "text": it[0][:500], "source": it[1],
-                    "kind": "scheduled" if meta.get("scheduled") else "automatic" if meta.get("system") else "kumar"})
-    return {"current": (job["task"] or "")[:300] or None, "queue": out}
+                    "kind": "scheduled" if meta.get("scheduled") else "automatic" if meta.get("system") else "kumar",
+                    "queued": meta.get("queued"), "waited": waited, "via": meta.get("via"),
+                    "plan": queue_plan(it[0], it[2] if len(it) > 2 else None)})
+    return out
 
 
-def queue_remove(numbers=None):
-    """Take items out of the queue (1-based numbers; None = all). Returns how many were removed."""
+def queue_view():
+    """The work waiting behind the current job (for `pepa-queue` and the page)."""
+    return {"current": (job["task"] or "")[:300] or None, "queue": queue_items()}
+
+
+def queue_remove(numbers=None, text=None, by=None):
+    """Take items out of the queue (1-based numbers; None = all). Returns the items removed.
+
+    text: how the ONE item looked to whoever asked (the start of it). The queue moves up when a job ends, so the
+    item is removed only if it still starts that way; if it moved, nothing is removed and None comes back.
+    by="kumar": he removed it himself on the page, so the chat and Pepa's main session are told (queue_dropped).
+    Without it (bin/pepa-queue), Pepa did it herself and already knows."""
     with lock:
+        if text is not None:
+            n = next(iter(numbers), 0) if numbers and len(numbers) == 1 else 0
+            if not (1 <= n <= len(job["queue"]) and job["queue"][n - 1][0].startswith(text)):
+                return None
         keep, gone = [], []
         for i, it in enumerate(job["queue"], 1):
             (gone if numbers is None or i in numbers else keep).append(it)
@@ -3030,8 +3915,43 @@ def queue_remove(numbers=None):
     for x in lost:
         SCHED.mark(x["id"], "dropped")
     if gone:
-        log(f"queue: removed {len(gone)} item(s)")
-    return len(gone)
+        log(f"queue: removed {len(gone)} item(s)" + (" (Kumar, on the page)" if by == "kumar" else ""))
+        if by == "kumar":
+            queue_dropped(gone)
+            what = " | ".join(f"\"{one_line(it[0], 140)}\"" for it in gone[:6]) + (" ..." if len(gone) > 6 else "")
+            say(f"You took {'this' if len(gone) == 1 else 'these'} out of my queue, so I won't do "
+                f"{'it' if len(gone) == 1 else 'them'}: {what}", source="web", role="system")
+    return gone
+
+
+def queue_dropped(items):
+    """Kumar took waiting work out of the queue himself. Pepa's main session never saw it (it only meets a queued
+    message when its turn comes), so keep a note for her next prompt (queue_notes)."""
+    if not items:
+        return
+    notes = state.setdefault("queue_notes", [])
+    notes.extend({"t": datetime.now().strftime("%Y-%m-%d %H:%M"), "text": it[0][:1500]} for it in items)
+    del notes[:-12]
+    save_state()
+    try:  # she is working right now: tell her after her next step, so she doesn't start one of them early or in the squad
+        live_note("Kumar just took " + ("this waiting task" if len(items) == 1 else "these waiting tasks") + " out of your queue himself: "
+                  + " | ".join(f"\"{one_line(it[0], 300)}\"" for it in items[:6]) + ". Don't do "
+                  + ("it" if len(items) == 1 else "them") + ", not later and not in the squad, unless he asks again. If a "
+                  "helper of yours is already working on one, stop that helper now (TaskStop) and leave the rest going.", queue=True)
+    except Exception:
+        log("queue note for the running job failed:", traceback.format_exc()[-300:])
+
+
+def queue_notes():
+    """The waiting work Kumar removed, for the start of the main session's next prompt. Returns (text, notes);
+    run_job puts the notes back if that prompt never reached Claude."""
+    notes = state.pop("queue_notes", None)
+    if not notes:
+        return "", []
+    save_state()
+    return ("[Note from your bot: Kumar took these waiting tasks out of your queue himself, before you started them. "
+            "Don't do them unless he asks again. A later message of his may still refer to one of them. Nothing to "
+            "answer here.\n" + "\n".join(f"- removed {n['t']}: \"{n['text']}\"" for n in notes) + "]\n"), notes
 
 
 def save_queue():
@@ -3286,6 +4206,9 @@ def zena_loop():
 def bg_watch():
     time.sleep(20)  # let a resumed main job claim first
     while True:
+        if is_off():  # shut down: failed background jobs and limit resumes are not handed to her
+            time.sleep(15)
+            continue
         try:
             bg_check()
         except Exception:
@@ -3367,7 +4290,7 @@ def schedule_limit_resume(body, source, meta):
         state["limit_resume"] = waiting
         save_state()
         say(f"Claude has blocked this job {LIMIT_TRIES} times now, so I stopped retrying it. Send it again later, "
-            "or /gpt or /gemini to run it on a backup brain.", source=source, role="system")
+            "or /gpt, /gemini or /local to run it on a backup brain.", source=source, role="system")
         return
     at, window = limit_reset_at()
     kind = "limit" if at else "outage"
@@ -3381,7 +4304,7 @@ def schedule_limit_resume(body, source, meta):
     why = {"five_hour": "the 5-hour limit resets", "seven_day": "the weekly limit resets"}.get(window, "Claude is back")
     log(f"limit resume scheduled for {when:%Y-%m-%d %H:%M} ({kind})")
     say(f"I'll pick this job back up with Claude by myself at {when:%H:%M}{day}, when {why}. "
-        "Send /stop to cancel that, or /gpt or /gemini to continue now on a backup brain.", source=source, role="system")
+        "Send /stop to cancel that, or /gpt, /gemini or /local to continue now on a backup brain.", source=source, role="system")
 
 
 def cancel_limit_resume(body=None):
@@ -3486,7 +4409,8 @@ def schedule_loop():
     time.sleep(20)  # let a resumed job claim first, and the network come up
     while True:
         try:
-            schedule_check()
+            if not is_off():  # while she's shut down nothing fires; START reports what came due
+                schedule_check()
         except Exception:
             log("schedule check failed:", traceback.format_exc()[-400:])
         time.sleep(10)
@@ -3735,7 +4659,7 @@ class Web(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": False, "disabled": True})
             threading.Thread(target=handle_whatsapp, args=(data,), daemon=True).start()
             return self._send(200, {"ok": True})
-        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs", "/api/schedules", "/api/queue"))
+        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs", "/api/schedules", "/api/queue", "/api/power", "/api/voice", "/api/tts"))
         if not self._same_origin(strict):
             return
         n = int(self.headers.get("Content-Length") or 0)
@@ -3766,13 +4690,47 @@ class Web(BaseHTTPRequestHandler):
                         f.write(chunk)
                         left -= len(chunk)
                 return self._send(200, {"path": str(dest)})
+            if u.path == "/api/voice/warm":  # the mic was opened: get speech-to-text ready while he talks
+                if n:
+                    self.rfile.read(n)
+                return self._send(200, {"ok": True, "via": stt_warm()})
+            if u.path == "/api/voice":  # one clip from the page's mic (raw audio): text back and, with send=1, a message to Pepa
+                if not n or n > MAX_VOICE:
+                    return self._send(413 if n else 400, {"error": "that recording is too long" if n else "empty"})
+                ext = g("ext", "webm").lower()
+                ext = ext if re.fullmatch(r"[a-z0-9]{2,5}", ext) else "webm"
+                day = INBOUND / datetime.now().strftime("%Y-%m-%d")
+                day.mkdir(parents=True, exist_ok=True)
+                clip = day / f"{datetime.now():%H%M%S}-mic-{secrets.token_hex(2)}.{ext}"
+                with open(clip, "wb") as f:
+                    left = n
+                    while left > 0:
+                        chunk = self.rfile.read(min(262144, left))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        left -= len(chunk)
+                return self._send(200, voice_take(clip, send=g("send", "1") != "0"))
             raw = self.rfile.read(n) if n else b""
             data = json.loads(raw or b"{}")
+            if u.path == "/api/power":  # the power key: {"on": false} shuts her down, {"on": true} is START
+                return self._send(200, power_on("web") if data.get("on") else power_off("web"))
+            if u.path == "/api/tts":  # read one of her answers aloud: a WAV back, or why not (the page may have its own voice)
+                wav, words = tts_wav(str(data.get("text") or "")[:8000])
+                if not wav:
+                    return self._send(200, {"ok": False, "reason": words, "text": tts_clean(str(data.get("text") or "")[:8000])})
+                return self._send_file(wav)
+            if is_off() and u.path in ("/api/desktop/start", "/api/mcp/test"):
+                return self._send(409, {"error": "Pepa is shut down. Press START first.", "off": True})
             if u.path == "/api/send":
                 text = (data.get("text") or "").strip()
                 files = [f for f in data.get("files", []) if allowed_file(f)]
                 if not text and not files:
                     return self._send(400, {"error": "empty"})
+                if is_off():  # typed while she's shut down: logged, one fixed line back, nothing runs
+                    post("kumar", text, (), "web")
+                    off_reply("web")
+                    return self._send(200, {"ok": True, "off": True})
                 reply, note = reply_context(data.get("reply_to"), data.get("quote"))
                 if text and not files and not reply and command(text, "web"):
                     return self._send(200, {"ok": True})
@@ -3789,12 +4747,18 @@ class Web(BaseHTTPRequestHandler):
                 command(("/compact " + (data.get("instructions") or "")).strip(), "web")
                 return self._send(200, {"ok": True})
             if u.path in ("/api/queue/remove", "/api/queue/clear"):
-                nums = None
+                nums, text = None, None
+                by = "kumar" if data.get("by") == "kumar" else None  # the page says so; bin/pepa-queue (Pepa) doesn't
                 if u.path.endswith("/remove"):
                     nums = {int(x) for x in data.get("n", []) if str(x).isdigit()}
                     if not nums:
                         return self._send(400, {"error": "give the item numbers to remove"})
-                return self._send(200, {"removed": queue_remove(nums), **queue_view()})
+                    text = data.get("text") if isinstance(data.get("text"), str) and data.get("text") else None
+                gone = queue_remove(nums, text, by)
+                if gone is None:
+                    return self._send(409, {"error": "The queue just moved, so nothing was removed. Look again and retry.",
+                                            **queue_view()})
+                return self._send(200, {"removed": len(gone), "told": bool(gone) and by == "kumar", **queue_view()})
             if u.path == "/api/stop":
                 command("/stop", "web")
                 return self._send(200, {"ok": True})
@@ -3822,9 +4786,13 @@ class Web(BaseHTTPRequestHandler):
                 return self._send(200 if n or data.get("finished") else 409, {"ok": True, "deleted": n} if n or data.get("finished")
                                   else {"error": "That job is still running. Stop it first."})
             if u.path == "/api/helpers/stop":
-                if not helper_active(str(data.get("id") or "")):
+                hid = str(data.get("id") or "")
+                if not helper_active(hid):
                     return self._send(409, {"error": "That helper isn't working any more."})
-                command("/stop", "web")
+                h = next((x for x in job_helpers() if x["id"] == hid), None)
+                if not h:
+                    return self._send(409, {"error": "That helper isn't part of the job running now."})
+                stop_helper(h, "stopped on the Squad page", "web")  # only this helper: the job and queue are untouched
                 return self._send(200, {"ok": True})
             if u.path == "/api/helpers/delete":
                 ids = finished_helper_ids() if data.get("finished") else data.get("ids") or [data.get("id")]
@@ -3899,8 +4867,14 @@ def main():
         migrate_usage_to_deltas()
     except Exception:
         log("usage history fix failed:", traceback.format_exc()[-400:])
-    resume_after_restart()  # before Telegram's backlog, so the cut-off job goes first
+    if is_off():  # she was shut down: nothing is picked back up, now or at START
+        log("Pepa is shut down (power key): waiting for START")
+        state.pop("running_job", None), state.pop("queue", None), state.pop("inbox", None), state.pop("limit_resume", None)
+        save_state()
+    else:
+        resume_after_restart()  # before Telegram's backlog, so the cut-off job goes first
     threading.Thread(target=inbox_loop, daemon=True).start()
+    threading.Thread(target=stt_idle_loop, daemon=True).start()
     for it in state.pop("inbox", None) or []:  # messages he sent just before a restart, not yet acted on
         if isinstance(it, list) and len(it) == 2 and it[0]:
             submit(it[0], it[1] if it[1] in HEADERS else "telegram")

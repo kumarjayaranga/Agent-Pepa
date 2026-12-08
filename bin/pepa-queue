@@ -28,7 +28,8 @@ def show(d):
     if not d["queue"]:
         print("Queue: empty")
     for it in d["queue"]:
-        print(f"{it['n']}. [{it['kind']}, {it['source']}] {' '.join(it['text'].split())[:200]}")
+        when = f", queued {it['queued'][11:16]}" if it.get("queued") else ""
+        print(f"{it['n']}. [{it['kind']}, {it['source']}{when}] {' '.join(it['text'].split())[:200]}")
 
 
 def main():

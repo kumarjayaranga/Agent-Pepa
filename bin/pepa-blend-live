@@ -1,0 +1,26 @@
+#!/bin/bash
+# Show a .blend on Pepa's live desktop (display :5, the Control Room's Desktop page) and keep it current:
+# the window reloads the file every time a build saves it again. View only: it works on a private copy
+# (~/.cache/pepa-live), so nothing done in the window can change the real file.
+# Usage: pepa-blend-live FILE.blend          open the live window (says so if one is already open for that file)
+#        pepa-blend-live --stop FILE.blend   close it
+# Blender used: $PEPA_BLENDER, else the newest ~/studio/tools/blender-*/blender, else `blender` on PATH.
+set -u
+STOP=0
+[ "${1:-}" = "--stop" ] && { STOP=1; shift; }
+[ $# -eq 1 ] || { echo "usage: pepa-blend-live [--stop] FILE.blend"; exit 1; }
+FILE=$(realpath -m -- "$1")
+PY="$HOME/pepa/bin/pepa-blend-live.py"
+PIDS=$(pgrep -f -- "--python $PY -- $FILE\$" || true)
+if [ "$STOP" = 1 ]; then
+  [ -n "$PIDS" ] && kill $PIDS && echo "Closed the live view of $FILE" || echo "No live view was open for $FILE"
+  exit 0
+fi
+[ -n "$PIDS" ] && { echo "A live view of $FILE is already open on the Desktop page (pid $PIDS). It reloads by itself."; exit 0; }
+BL="${PEPA_BLENDER:-}"
+[ -z "$BL" ] && BL=$(ls -d "$HOME"/studio/tools/blender-*/blender 2>/dev/null | sort -V | tail -n 1)
+[ -z "$BL" ] && BL=$(command -v blender || true)
+[ -x "$BL" ] || { echo "No Blender found (set PEPA_BLENDER)"; exit 1; }
+[ -e "$FILE" ] || echo "Note: $FILE doesn't exist yet. The window shows it as soon as it is saved."
+"$HOME/pepa/bin/pepa-gui" "$BL" --window-geometry 820 30 1100 800 --python "$PY" -- "$FILE"
+echo "It follows $FILE: every save of that file shows in the window within a few seconds. Close: pepa-blend-live --stop $FILE"

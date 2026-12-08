@@ -1,0 +1,75 @@
+#!/bin/bash
+# Agent Pepa's LOCAL brain: Qwen4-35B-A3B (2-bit GGUF) served by llama.cpp's llama-server on 127.0.0.1:8793.
+# It runs as the user service pepa-llm.service, which is NOT started at boot: Pepa starts it when a job goes
+# to the local brain (/local, or Brain = Local, or the fallback order), and pepa-down.sh stops it.
+# After 15 idle minutes the server unloads the model (the process stays), so the GPU is free for Whisper again.
+#
+#   pepa-llm start     start the service and wait until the model answers (up to ~7 min)
+#   pepa-llm stop      stop it (frees all its RAM and GPU memory)
+#   pepa-llm status    running / loaded / stopped, as one line
+#   pepa-llm check     exit 0 if it can run (llama.cpp built + model downloaded), with a one-line status
+#   pepa-llm run       what the service runs (llama-server in the foreground)
+#
+# Change the model or sizes with these env vars (or in ~/pepa/secrets/llm.env, which the service reads):
+#   PEPA_LLM_MODEL  the first .gguf file of the quant      PEPA_LLM_CTX   context size (default 32768)
+#   PEPA_LLM_PORT   default 8793                            PEPA_LLM_IDLE  idle seconds before unloading (default 900)
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -f "$HOME/pepa/secrets/llm.env" ] && . "$HOME/pepa/secrets/llm.env"
+SERVER="${PEPA_LLM_SERVER:-$HOME/llama.cpp/build/bin/llama-server}"
+MODEL="${PEPA_LLM_MODEL:-$HOME/models/Qwen4-35B-A3B-GGUF/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf}"
+PORT="${PEPA_LLM_PORT:-8793}"
+CTX="${PEPA_LLM_CTX:-32768}"
+IDLE="${PEPA_LLM_IDLE:-900}"
+ALIAS="${PEPA_LLM_ALIAS:-qwen4-35b-a3b}"
+URL="http://127.0.0.1:$PORT"
+
+health() { curl -s -m 3 "$URL/health" 2>/dev/null; }
+
+case "${1:-status}" in
+  run)
+    [ -x "$SERVER" ] || { echo "llama-server not built: $SERVER" >&2; exit 1; }
+    [ -f "$MODEL" ] || { echo "model file missing: $MODEL" >&2; exit 1; }
+    # --fit on puts the dense part + as many experts as fit on the 8 GB GPU (768 MiB kept free); the other ~5.6 GB
+    # of experts go into plain RAM (--load-mode none). --lazy-mode on reads the 11.5 GB n-gram table (engram) from
+    # the SSD on demand. Tested 2026-12-06: with mmap instead, the engram reads pushed the experts out of WSL's 11 GB
+    # page cache and it crawled (2-17 tok/s); this way ~470 tok/s prompt, 20-30 tok/s output.
+    # Sampling = Qwen's/Unsloth's thinking-mode settings (for agent work).
+    exec "$SERVER" -m "$MODEL" --alias "$ALIAS" --host 127.0.0.1 --port "$PORT" \
+      --jinja -c "$CTX" -fa on --parallel 1 --fit on --fit-ctx "$CTX" --fit-target 768 \
+      --load-mode none --lazy-mode on \
+      --sleep-idle-seconds "$IDLE" \
+      --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 \
+      ${PEPA_LLM_EXTRA:-}
+    ;;
+  start)
+    systemctl --user start pepa-llm.service || exit 1
+    for i in $(seq 1 200); do
+      h="$(health)"
+      case "$h" in *'"ok"'*) echo "ready ($ALIAS on $URL)"; exit 0;; esac
+      systemctl --user is-active --quiet pepa-llm.service || { echo "failed to start, see ~/pepa/state/llm.log" >&2; tail -5 "$HOME/pepa/state/llm.log" >&2; exit 1; }
+      sleep 2
+    done
+    echo "still loading after ~7 minutes, see ~/pepa/state/llm.log" >&2; exit 1
+    ;;
+  stop)
+    systemctl --user stop pepa-llm.service; echo stopped
+    ;;
+  check)
+    # can it run at all? (files present) exit 0 = yes
+    [ -x "$SERVER" ] || { echo "llama.cpp not built ($SERVER)"; exit 1; }
+    [ -f "$MODEL" ] || { echo "model not downloaded ($MODEL)"; exit 1; }
+    s="$("$0" status)"; echo "$ALIAS, ${s/stopped/stopped (starts when needed)}"
+    ;;
+  status)
+    if ! systemctl --user is-active --quiet pepa-llm.service; then echo stopped; exit 3; fi
+    h="$(health)"
+    case "$h" in
+      *'"ok"'*) echo "ready ($ALIAS on $URL)";;
+      *) echo "starting or asleep: ${h:-no answer}";;
+    esac
+    ;;
+  *)
+    sed -n 2,15p "$0"; exit 2
+    ;;
+esac

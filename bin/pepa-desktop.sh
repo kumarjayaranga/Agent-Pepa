@@ -25,6 +25,13 @@ ensure_password() {
 vnc_running() { ss -ltn 2>/dev/null | grep -q "127.0.0.1:$VNC_PORT "; }
 ws_running() { ss -ltn 2>/dev/null | grep -q "127.0.0.1:$WEB_PORT "; }
 
+# the screen now follows the size of the frame on Pepa's page, so report what it is right now
+live_geometry() {
+  local g=""
+  vnc_running && g=$(timeout 2 xdpyinfo -display ":$DISPLAY_NUM" 2>/dev/null | awk '/dimensions:/ {print $2; exit}')
+  case "$g" in [0-9]*x[0-9]*) echo "$g" ;; *) echo "$GEOMETRY" ;; esac
+}
+
 json_status() {
   local running=false url=""
   if vnc_running && ws_running; then
@@ -32,7 +39,7 @@ json_status() {
     url="http://localhost:$WEB_PORT/vnc.html?autoconnect=1&resize=scale&reconnect=1&show_dot=1&password=$(cat "$PWFILE")"
   fi
   printf '{"running": %s, "vnc": %s, "web": %s, "url": "%s", "display": ":%s", "geometry": "%s"}\n' \
-    "$running" "$(vnc_running && echo true || echo false)" "$(ws_running && echo true || echo false)" "$url" "$DISPLAY_NUM" "$GEOMETRY"
+    "$running" "$(vnc_running && echo true || echo false)" "$(ws_running && echo true || echo false)" "$url" "$DISPLAY_NUM" "$(live_geometry)"
 }
 
 case "$1" in

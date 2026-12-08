@@ -30,7 +30,7 @@ SOURCES = [PEPA, HOME / "models", HOME / ".claude/projects", HOME / ".claude/set
            HOME / ".config/systemd/user", HOME / ".bashrc", HOME / ".profile", HOME / ".gitconfig"]
 EXCLUDES = [".venv", "venv", "node_modules", "__pycache__", ".wwebjs_cache",
             str(PEPA / "secrets/google-chrome*"), str(PEPA / "private-references/voice-model/checkpoints"),
-            str(PEPA / "state/media-cache")]
+            str(PEPA / "state/media-cache"), str(HOME / "models/*-GGUF")]  # local LLM files: re-downloadable, ~25 GB each
 
 RESTORE_TXT = """Agent Pepa backup (made by ~/pepa/bin/pepa-backup)
 

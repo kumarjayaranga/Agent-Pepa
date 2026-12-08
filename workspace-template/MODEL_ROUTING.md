@@ -33,3 +33,6 @@ Delegate with Claude Code's Task tool (subagents) and set the subagent's `model`
 ## Rule 4 — Review the routing
 - After each video job, write a line in the daily note: which steps ran on which model, any reruns, and whether a cheaper tier failed.
 - If a tier keeps failing on a kind of step, move that step up a tier in the table and record the date.
+
+## Fable (added 2026-12-08)
+- OWNER, 2026-12-08 13:25: "stop using fable for everything". Do not put helpers on Fable by default. Use the tiers above (haiku / sonnet / opus); use Fable only when he names it for a specific job, and only for that job's hardest step.

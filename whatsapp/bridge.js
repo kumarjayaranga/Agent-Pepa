@@ -526,6 +526,13 @@ http.createServer((req, res) => {
       if (req.method === 'POST' && req.url === '/send') { await send(data); return out(200, { ok: true }); }
       if (req.method === 'POST' && req.url === '/typing') { await typing(!!data.on); return out(200, { ok: true }); }
       if (req.method === 'POST' && req.url === '/call') return out(200, await callKumar(data));
+      if (req.method === 'POST' && req.url === '/stt') {  // the Control Room mic: same loaded models as the calls use
+        if (!sttw.ready) return out(503, { error: 'speech-to-text is not loaded' });
+        if (data.probe) return out(200, { ok: true, ready: true });
+        if (typeof data.file !== 'string' || !data.file.startsWith('/') || !data.file.endsWith('.wav')) return out(400, { error: 'file?' });
+        const o = await sttAsk(data.file, 90000);
+        return out(o && !o.error ? 200 : 500, o || { error: 'speech-to-text took too long' });
+      }
       return out(404, { error: 'not found' });
     } catch (e) { log('api error', req.url, e.message); return out(500, { error: e.message }); }
   });

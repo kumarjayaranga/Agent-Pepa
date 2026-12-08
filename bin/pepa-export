@@ -37,7 +37,7 @@ FILES = [
     "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bin/pepa-schedule", "bin/pepa-backup", "bin/pepa-queue", "bin/pepa-feedback-hook",
     "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-down.sh",
     "bin/pepa-gui", "bin/pepa-job", "bin/pepa-restart", "bin/pepa-up.sh", "bin/pepa-xstartup", "bin/relink.py",
-    "bin/pepa-export",
+    "bin/pepa-export", "bin/pepa-llm", "bin/pepa-blend-live", "bin/pepa-blend-live.py", "bin/pepa-web-live",
     "whatsapp/bridge.js", "whatsapp/package.json", "whatsapp/package-lock.json", "whatsapp/stt-worker.py",
     "whatsapp/wa-audio.sh", "whatsapp/wa-prestart.sh", "whatsapp/README.md", "whatsapp/beep.wav",
     "ui/index.html", "ui/favicon.png",
@@ -96,7 +96,7 @@ except Exception:
 
 # systemd units (as templates)
 units = HOME / ".config/systemd/user"
-for u in ("pepa.service", "pepa-wa.service", "pepa-browser.service", "pepa-backup.service", "pepa-backup.timer"):
+for u in ("pepa.service", "pepa-wa.service", "pepa-browser.service", "pepa-backup.service", "pepa-backup.timer", "pepa-llm.service"):
     if (units / u).exists():
         t = clean((units / u).read_text()).replace("~/", "%h/").replace("=~", "=%h")
         t = t.replace("Environment=HOME=%h\n", "")

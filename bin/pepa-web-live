@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Show a web page (three.js scene, UI, any HTML) on Pepa's live desktop and keep it current.
+
+  pepa-web-live DIR [PAGE]    serve DIR on localhost and open PAGE (default index.html) in its own window on the
+                              live desktop (display :5, the Control Room's Desktop page). The page reloads by
+                              itself a second after any file in DIR changes.
+  pepa-web-live --stop DIR    close that window and its server
+  pepa-web-live --list        what is open
+
+Its own Chrome with a throwaway profile (never Kumar's profile, never the Google/WhatsApp browser). That screen has
+no GPU, and Chrome refuses WebGL there unless --enable-unsafe-swiftshader is given (tested 2026-12-08: without
+it a three.js canvas stays blank), so this passes it. Closing the window stops the server.
+"""
+import hashlib, json, os, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CACHE = Path.home() / ".cache" / "pepa-live"
+SKIP = {"node_modules", ".git", "__pycache__", ".cache", "dist-old"}
+RELOAD = (b"\n<script>(()=>{let a=null,p=null;setInterval(async()=>{try{const s=await(await fetch('/__live',"
+          b"{cache:'no-store'})).text();if(a===null){a=s;return}if(s!==a){if(s===p)location.reload();p=s}}"
+          b"catch(e){}},700)})()</script>\n")
+
+
+def info_file(d):
+    return CACHE / ("web-" + hashlib.sha1(str(d).encode()).hexdigest()[:12] + ".json")
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def running(d):
+    f = info_file(d)
+    try:
+        i = json.loads(f.read_text())
+        if alive(i["pid"]):
+            return i
+    except Exception:
+        pass
+    f.unlink(missing_ok=True)
+    return None
+
+
+def stamp(root, _c={"t": 0.0, "v": "0"}):
+    """Changes whenever a file under root is saved, added or removed (looked at most twice a second)."""
+    if time.time() - _c["t"] < 0.5:
+        return _c["v"]
+    newest, n = 0, 0
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [x for x in dns if x not in SKIP and not x.startswith(".")]
+        for fn in fns:
+            try:
+                newest = max(newest, os.stat(os.path.join(dp, fn)).st_mtime_ns)
+            except OSError:
+                pass
+            n += 1
+        if n > 20000:
+            break
+    _c.update(t=time.time(), v=f"{newest}-{n}")
+    return _c["v"]
+
+
+class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript",
+                      ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json",
+                      ".hdr": "application/octet-stream", ".ktx2": "image/ktx2"}
+
+    def log_message(self, *a):
+        pass
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def _bytes(self, body, ctype):
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].split("#", 1)[0]
+        if path == "/__live":
+            return self._bytes(stamp(self.directory).encode(), "text/plain")
+        fs = self.translate_path(self.path)
+        if os.path.isdir(fs) and path.endswith("/"):
+            fs = os.path.join(fs, "index.html")
+        if fs.lower().endswith((".html", ".htm")) and os.path.isfile(fs):
+            try:
+                body = Path(fs).read_bytes()
+            except OSError:
+                return self.send_error(404)
+            i = body.lower().rfind(b"</body>")
+            body = body + RELOAD if i < 0 else body[:i] + RELOAD + body[i:]
+            return self._bytes(body, "text/html; charset=utf-8")
+        if fs.lower().endswith((".html", ".htm")) and not os.path.exists(fs):  # not built yet: wait for it
+            return self._bytes(b"<!doctype html><meta charset=utf-8><title>Waiting for the page</title>"
+                               b"<body style='margin:0;height:100vh;display:grid;place-items:center;background:#0d2a2c;"
+                               b"color:#9fe;font:18px sans-serif'><div>Waiting for " + os.path.basename(fs).encode() +
+                               b" to be saved. It will show here by itself.</div>" + RELOAD, "text/html; charset=utf-8")
+        return super().do_GET()
+
+
+def serve(d, page, port):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=str(d)))
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://localhost:{port}/{page}"
+    prof = tempfile.mkdtemp(prefix="pepa-web-live.")
+    chrome = subprocess.Popen(["/usr/bin/google-chrome", f"--user-data-dir={prof}", "--no-first-run",
+                               "--no-default-browser-check", "--enable-unsafe-swiftshader", "--disable-sync",
+                               "--window-size=1100,800", "--window-position=820,30", f"--app={url}"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    f = info_file(d)
+    f.write_text(json.dumps({"pid": os.getpid(), "port": port, "url": url, "dir": str(d), "chrome": chrome.pid}))
+
+    def stop(*_):
+        try:
+            chrome.terminate()
+        except Exception:
+            pass
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        chrome.wait()
+    finally:
+        subprocess.run(["pkill", "-f", "--", f"--user-data-dir={prof}"], stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
+        shutil.rmtree(prof, ignore_errors=True)
+        f.unlink(missing_ok=True)
+        httpd.shutdown()
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    if a[0] == "--list":
+        n = 0
+        for f in sorted(CACHE.glob("web-*.json")):
+            try:
+                i = json.loads(f.read_text())
+            except Exception:
+                continue
+            if alive(i["pid"]):
+                n += 1
+                print(f"{i['url']}  <-  {i['dir']}")
+            else:
+                f.unlink(missing_ok=True)
+        if not n:
+            print("no live web windows open")
+        return 0
+    if a[0] == "--serve":
+        serve(Path(a[1]), a[2], int(a[3]))
+        return 0
+    stop = a[0] == "--stop"
+    if stop:
+        a = a[1:]
+    if not a:
+        print("usage: pepa-web-live [--stop] DIR [PAGE]")
+        return 1
+    d = Path(a[0]).expanduser().resolve()
+    if d.is_file():  # given the page itself
+        d, a = d.parent, [str(d.parent), d.name]
+    page = a[1].lstrip("/") if len(a) > 1 else "index.html"
+    cur = running(d)
+    if stop:
+        if cur:
+            os.kill(cur["pid"], signal.SIGTERM)
+            print(f"Closed the live window for {d}")
+        else:
+            print(f"No live window was open for {d}")
+        return 0
+    if cur:
+        print(f"Already open on the Desktop page: {cur['url']} (it reloads by itself when files in {d} change)")
+        return 0
+    if not d.is_dir():
+        print(f"No such folder: {d}")
+        return 1
+    if not (d / page).exists():
+        print(f"Note: {d / page} doesn't exist yet. The window shows it once it is saved (it keeps retrying on changes).")
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:  # PEPA_WEB_LIVE_PORT: ask for a fixed port (falls back to a free one if it is taken)
+            s.bind(("127.0.0.1", int(os.environ.get("PEPA_WEB_LIVE_PORT") or 0)))
+        except (OSError, ValueError):
+            s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    r = subprocess.run([str(Path.home() / "pepa/bin/pepa-gui"), sys.executable, os.path.abspath(__file__), "--serve",
+                        str(d), page, str(port)], capture_output=True, text=True)
+    for _ in range(40):
+        if running(d):
+            break
+        time.sleep(0.25)
+    else:
+        print("The window did not start. Look at ~/pepa/state/gui-apps.log\n" + r.stdout[-300:] + r.stderr[-300:])
+        return 1
+    print(f"Open on the live desktop (Control Room > Desktop): http://localhost:{port}/{page}\n"
+          f"It reloads by itself about a second after any file in {d} changes. Close: pepa-web-live --stop {d}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

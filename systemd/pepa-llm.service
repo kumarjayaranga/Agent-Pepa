@@ -1,0 +1,15 @@
+[Unit]
+Description=Agent Pepa's local brain (Qwen4-35B-A3B via llama.cpp llama-server on 127.0.0.1:8793), started on demand
+# stop retrying after 3 crashes in 10 minutes (e.g. not enough memory)
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=simple
+ExecStart=%h/pepa/bin/pepa-llm run
+Restart=on-failure
+RestartSec=15
+# if it ever grows past WSL's RAM, kill only this, not Pepa or the desktop
+OOMScoreAdjust=800
+StandardOutput=append:%h/pepa/state/llm.log
+StandardError=append:%h/pepa/state/llm.log
