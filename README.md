@@ -24,15 +24,28 @@ across a 2D map, life points for her context window, energy for your plan limits
 
 - **One AI agent, three ways in:** Telegram (voice notes with local speech-to-text), WhatsApp (her own number as a
   WhatsApp Web linked device; she answers and calls only you) and the web Control Room — all one shared chat.
+- **Talk out loud:** the **mic key** in the Control Room turns your speech into text on your own PC (Whisper) and
+  sends it to her; she reads her answer back aloud ([Piper](https://github.com/rhasspy/piper)). Nothing is sent to
+  a cloud speech service.
 - **Watch the work live:** streams `claude -p --output-format stream-json`, shows each helper/subagent step as it
   happens (Squad), a 2D Map of the workspace sectors, a job timer and the queue. Quick replies while she's busy.
 - **Talk to her mid-job:** messages sent while she works are gathered for a few seconds and sorted: a correction
   stops the run and redoes only what it changes (background renders included), "stop" cancels with a
   done/not-done report, questions get a quick answer, new work is queued (`pepa-queue` to manage it) or done
   alongside by a helper run. She says in one line what she decided, and asks when she can't tell.
+- **Stop one helper, not the job:** "stop it" about a single squad helper stops only that helper; the job and the
+  other helpers carry on. Take waiting work out of the queue with its ✕ on the page and she is told, so she
+  doesn't start it anyway.
 - **Energy and limits:** cost, tokens per model, and how much of your 5-hour and weekly Claude plan is left.
 - **Brain picker:** model, effort, advisor model, fast mode; **GPT (Codex CLI) and Gemini backup brains** with
   automatic fallback on a Claude limit or outage, and auto-resume when the limit resets.
+- **Local brain (optional):** a Qwen4 model on your own machine through [llama.cpp](https://github.com/ggml-org/llama.cpp)
+  (`pepa-llm`): slower, but offline and free. Send `/local <job>`, pick it as the brain, or add it to the fallback
+  order. It starts only when a job needs it and unloads after 15 idle minutes.
+- **Ultracode:** a key on the page, `/ultracode on`, or the word "ultracode" in one message makes her plan the job
+  as a Claude Code workflow and run it with a team of agents (`/ultracode small`, `medium` or `large` sets the team size).
+- **Power key:** one key shuts everything down (the job, helpers, queue, schedules, background jobs). Nothing
+  starts again, from any channel, until you press START on the page.
 - **Context window = life points:** a meter in the chat box, `/compact` and auto-compact.
 - **Reminders and scheduled tasks** that survive restarts (`pepa-schedule`, or `/remind 17:00 call mum`), shown on
   the Squad page. They fire only while the agent is running; overdue ones run at the next start.
@@ -41,7 +54,11 @@ across a 2D map, life points for her context window, energy for your plan limits
 - **Backups (optional, WSL):** `pepa-backup` keeps dated, restorable copies in a Windows folder with
   [restic](https://restic.net), and local git history for the agent's memory files.
 - **Background jobs** that survive restarts (`pepa-job`), a Files page, a **live Linux desktop** in the browser
-  (XFCE + noVNC) where she opens GUI apps, and a Skills & Tools page (skills, programs, MCP servers, tool switches).
+  (XFCE + noVNC, sized to your window) where she opens GUI apps, and a Skills & Tools page (skills, programs, MCP
+  servers, tool switches).
+- **Watch visual work being built:** `pepa-blend-live scene.blend` opens a view-only Blender window on that desktop
+  that reloads each time the build saves the file; `pepa-web-live DIR` does the same for a web page or three.js
+  scene, reloading when a file changes.
 - **X.A.N.A. attack monitor:** Claude limit blocks, low energy, failed jobs, services down, network down, job
   errors, intrusion attempts, disk/memory pressure — each a red tower on the Map that clears when its cause is gone.
 - **Supercomputer feel:** Factory-teal windows, cold-start and standby animations, synthesized start-up sounds.
@@ -56,7 +73,8 @@ Browser ──┘        │  web server on 127.0.0.1:8790        └─ helpers
 ```
 
 ```
-bot/pepa.py            the bot + web server            bin/            pepa-up/down, pepa-job, pepa-schedule, pepa-backup, pepa-gui, desktop, browser, call
+bot/pepa.py            the bot + web server            bin/            pepa-up/down, pepa-job, pepa-queue, pepa-schedule, pepa-backup, pepa-llm,
+                                                                       pepa-gui, pepa-blend-live, pepa-web-live, desktop, browser, call
 ui/index.html          the Control Room                whatsapp/       WhatsApp Web bridge (whatsapp-web.js) + call audio
 systemd/               user services                   windows/        optional Windows launcher (app window, stops WSL on close)
 workspace-template/    Pepa's operating manual (CLAUDE.md) and empty identity / memory files
@@ -77,6 +95,15 @@ Optional backups (WSL2): `sudo apt install restic`, put `{"windows_folder": "C:\
 `~/pepa/secrets/backup.json`, make `workspace/` a git repo (`git init`), then
 `cp systemd/pepa-backup.timer ~/.config/systemd/user/ && systemctl --user enable --now pepa-backup.timer`.
 It needs passwordless `sudo` to mount the folder. The backup folder holds its own password, so treat it as secret.
+
+Optional local brain: build [llama.cpp](https://github.com/ggml-org/llama.cpp) in `~/llama.cpp`, download a GGUF
+model, install the Codex CLI (it drives the local model), and point `PEPA_LLM_MODEL` at the model file in
+`~/pepa/secrets/llm.env` (all settings are listed at the top of `bin/pepa-llm`). `pepa-llm check` tells you if it
+can run. Don't enable `pepa-llm.service`: Pepa starts it when a job goes to the local brain.
+
+Optional mic: speech-to-text uses `whatsapp/stt-worker.py` ([faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+on a CUDA GPU; edit the model names at its top to suit your languages). Spoken answers need Piper at
+`~/.local/bin/piper` and a voice at `~/models/piper/en_US-amy-medium.onnx`; without them the answer stays on the screen.
 
 Try it without Telegram: `PEPA_STATE=/tmp/pepa-test PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 bot/pepa.py`.
 
@@ -101,7 +128,8 @@ Try it without Telegram: `PEPA_STATE=/tmp/pepa-test PEPA_TELEGRAM=0 PEPA_WEB_POR
 ## FAQ
 
 **Is this an official Code Lyoko project?** No — a fan-made homage, not affiliated with the series' owners.
-**Does it need a GPU?** No. Claude runs in the cloud; local tools (speech-to-text, renders) can use a GPU if you have one.
+**Does it need a GPU?** Not for the agent itself: Claude runs in the cloud. The optional extras do: the mic's
+speech-to-text and the local brain run on your own GPU (the local brain's defaults are tuned for 8 GB of video memory).
 **Does it run on plain Linux?** Yes; WSL2 is only needed on Windows. The Windows launcher is optional.
 
 ---
