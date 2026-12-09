@@ -24,9 +24,11 @@ across a 2D map, life points for her context window, energy for your plan limits
 
 - **One AI agent, three ways in:** Telegram (voice notes with local speech-to-text), WhatsApp (her own number as a
   WhatsApp Web linked device; she answers and calls only you) and the web Control Room — all one shared chat.
-- **Talk out loud:** the **mic key** in the Control Room turns your speech into text on your own PC (Whisper) and
-  sends it to her; she reads her answer back aloud ([Piper](https://github.com/rhasspy/piper)). Nothing is sent to
-  a cloud speech service.
+- **Voice typing:** the **voice key** next to SEND types what you say into the message box, at the cursor, on your
+  own PC (Whisper). Keep typing while it listens; nothing goes until you press SEND. Nothing is sent to a cloud
+  speech service. (Her phone calls use local [Piper](https://github.com/rhasspy/piper) for her voice.)
+- **Cancel before it goes:** a sent message waits 1.5 s above the box with ✕ CANCEL (or Esc), so a slip never
+  reaches her. `/` commands go at once.
 - **Watch the work live:** streams `claude -p --output-format stream-json`, shows each helper/subagent step as it
   happens (Squad), a 2D Map of the workspace sectors, a job timer and the queue. Quick replies while she's busy.
 - **Talk to her mid-job:** messages sent while she works are gathered for a few seconds and sorted: a correction
@@ -35,7 +37,9 @@ across a 2D map, life points for her context window, energy for your plan limits
   alongside by a helper run. She says in one line what she decided, and asks when she can't tell.
 - **Stop one helper, not the job:** "stop it" about a single squad helper stops only that helper; the job and the
   other helpers carry on. Take waiting work out of the queue with its ✕ on the page and she is told, so she
-  doesn't start it anyway.
+  doesn't start it anyway, or push it with ⇉ to a helper run that starts right away next to the main job.
+- **"What is this?":** ask about her screen while she works and the quick helper looks at her live desktop before
+  it answers; it sends you the picture only when you ask to see it.
 - **Energy and limits:** cost, tokens per model, and how much of your 5-hour and weekly Claude plan is left.
 - **Brain picker:** model, effort, advisor model, fast mode; **GPT (Codex CLI) and Gemini backup brains** with
   automatic fallback on a Claude limit or outage, and auto-resume when the limit resets.
@@ -54,8 +58,11 @@ across a 2D map, life points for her context window, energy for your plan limits
 - **Backups (optional, WSL):** `pepa-backup` keeps dated, restorable copies in a Windows folder with
   [restic](https://restic.net), and local git history for the agent's memory files.
 - **Background jobs** that survive restarts (`pepa-job`), a Files page, a **live Linux desktop** in the browser
-  (XFCE + noVNC, sized to your window) where she opens GUI apps, and a Skills & Tools page (skills, programs, MCP
-  servers, tool switches).
+  (XFCE + noVNC, sized to your window, with its sound) where she opens GUI apps, and a Skills & Tools page (skills,
+  programs, MCP servers, tool switches). Turning the desktop off keeps it off; her browser carries on out of sight.
+- **System page:** a task manager for her side of the PC: CPU, RAM, GPU, network and storage with live graphs, what
+  each program is for her, END keys (her own parts stop the way they should, or are locked), and a folder view of
+  what fills the disk with "ask Pepa what's safe to clean up". It reads nothing while the page is closed.
 - **Watch visual work being built:** `pepa-blend-live scene.blend` opens a view-only Blender window on that desktop
   that reloads each time the build saves the file; `pepa-web-live DIR` does the same for a web page or three.js
   scene, reloading when a file changes.
