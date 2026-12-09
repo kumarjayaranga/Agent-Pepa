@@ -1,0 +1,4 @@
+#!/bin/sh
+# The screen's own "session" (display :5): it never ends, so the screen stays up while XFCE (its own scope,
+# started by pepa-desktop.sh) comes and goes. Her Google browser (= her WhatsApp) lives on this screen.
+exec sleep infinity

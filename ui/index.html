@@ -203,6 +203,19 @@
   body.calm .qcard.next .qarr { animation: none; }
   @media (prefers-reduced-motion: reduce) { .qcard.next .qarr { animation: none; } }
   .qclear { align-self: flex-end; margin-top: -4px; }
+  /* ⇉ push (2026-12-09): start a waiting task now in its own helper run. Running pushed tasks sit above the queue
+     with a gold "transfer" strand: they are not waiting any more. */
+  .qx.qpush { color: var(--gold); border-color: rgba(255,178,30,.45); letter-spacing: -.06em; }
+  .qx.qpush:hover, .qx.qpush:focus-visible { color: #1a1205; background: var(--gold); border-color: var(--gold); }
+  .qcard.pushed { box-shadow: 0 0 0 1px var(--frame-sh), 0 0 0 2px rgba(255,178,30,.45), 0 0 18px rgba(255,178,30,.18), inset 0 0 0 1px rgba(0,0,0,.35); }
+  .qcard.pushed .qhead { background: linear-gradient(180deg, rgba(255,178,30,.2), rgba(255,178,30,.04)); }
+  .qcard.pushed .qpos { background: var(--gold); color: #1a1205; box-shadow: 0 0 8px rgba(255,178,30,.55); }
+  .qcard.pushed .qstate { color: var(--gold); }
+  .qcard.pushed .qwait { color: #ffe2a8; text-shadow: 0 0 8px rgba(255,178,30,.5); }
+  .qcard.pushed .qbody::before { content: ""; display: block; height: 2px; margin: -2px 0 2px;
+    background: repeating-linear-gradient(90deg, var(--gold) 0 3px, transparent 3px 7px); animation: qflow .9s linear infinite; opacity: .8; }
+  .qcard.pushed + .qcard::before { border-left-color: var(--gold); }
+  body.calm .qcard.pushed .qbody::before { animation: none; }
   .squad-item { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rule); font-size: 13px; cursor: pointer; }
   .squad-item:first-of-type { border-top: 0; }
   .squad-item .t { font: 11px/1 var(--mono); color: var(--muted); display: flex; align-items: center; gap: 6px; }
@@ -322,6 +335,22 @@
   .replybar .who { font: 700 10.5px/1 var(--mono); letter-spacing: .12em; color: var(--orange); white-space: nowrap; }
   .replybar .q { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .replybar b { color: var(--red); cursor: pointer; padding: 2px 4px; font: 700 13px/1 var(--mono); }
+  /* HOLD BEFORE SEND (2026-12-09): a sent message waits 1.5 s above the message box with ✕ CANCEL (or Esc), then goes */
+  .holdbar { position: absolute; left: 0; right: 0; bottom: calc(100% + 32px); z-index: 30; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center; gap: 12px; padding: 8px 10px 10px 12px; background: linear-gradient(180deg, #123139, #0b2026); border: 1px solid var(--gold);
+    border-radius: 4px; box-shadow: 0 6px 18px rgba(0,0,0,.55), 0 0 14px rgba(255,178,30,.25); overflow: hidden; animation: holdIn .12s ease-out; }
+  .holdbar[hidden] { display: none; }
+  .holdbar .who { font: 700 10.5px/1 var(--mono); letter-spacing: .14em; color: var(--gold); white-space: nowrap; }
+  .holdbar .q { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .holdbar button { font: 700 11px/1 var(--mono); letter-spacing: .12em; padding: 7px 12px; color: #fff; background: rgba(244,63,94,.25);
+    border: 1px solid rgba(244,63,94,.8); border-radius: 3px; cursor: pointer; white-space: nowrap; }
+  .holdbar button:hover { background: rgba(244,63,94,.55); box-shadow: 0 0 10px rgba(244,63,94,.6); }
+  .holdbar .now { background: rgba(111,214,238,.12); border-color: var(--purple); color: var(--purple); margin-right: 6px; }
+  .holdbar .now:hover { background: var(--purple); color: #061418; box-shadow: 0 0 10px rgba(111,214,238,.5); }
+  .holdbar .fuse { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: var(--gold); box-shadow: 0 0 6px var(--gold);
+    transform-origin: left; animation: holdFuse var(--hold, 1.5s) linear forwards; }
+  @keyframes holdFuse { to { transform: scaleX(0); } }
+  @keyframes holdIn { from { transform: translateY(6px); opacity: 0; } }
 
   /* squad: stop / delete */
   .cardx { margin-left: 2px; font: 700 11px/1 var(--mono); color: var(--dim); background: none; border: 1px solid transparent; padding: 3px 5px;
@@ -1263,6 +1292,7 @@
      The new keys only show when the bot says it has them (/api/status "features"), so this page is safe on an older bot.
      Work card, shut-down screen and copy button come from Agent Pepa Mobile. */
   body:not(.f-keys) .need-keys, body:not(.f-power) .need-power { display: none !important; }
+  body:not(.f-queuepush) .need-queuepush, body:not(.f-desksound) .need-desksound, body:not(.f-system) .need-system { display: none !important; }
   /* mic key */
   .composer .mic { position: relative; width: 48px; height: 42px; border: 1px solid var(--frame-sh); display: grid; place-items: center; color: var(--purple); cursor: pointer;
     background: linear-gradient(180deg, rgba(255,255,255,.08), rgba(0,0,0,.15)), var(--chip); transition: box-shadow .08s linear; }
@@ -1396,6 +1426,153 @@
   body .panel.composer.max > .menu { bottom: 40px; }
   @media (prefers-reduced-motion: reduce) { body .panel.composer > .uckey.on::before, body .panel.composer > .send .i-wait { animation: none !important; } }
   body.calm .panel.composer > .uckey.on::before { animation: none; }
+  /* desktop sound key (2026-12-09): lit while the sound plays here, struck through when muted */
+  .dsound { position: relative; }
+  .dsound.on { color: var(--lime); border-color: rgba(141,255,98,.55); box-shadow: 0 0 10px rgba(141,255,98,.25); }
+  .dsound.wait { color: var(--gold); }
+  .dsound.off { color: var(--dim); text-decoration: line-through; }
+  #navDesk.snd { background: var(--lime); box-shadow: 0 0 6px var(--lime); }
+  /* ================= SYSTEM PAGE (2026-12-09) =================
+     Kumar: "system report like task manager but also need to show the storage ... RAM, GPU, CPU, NPU, Network Storage".
+     Top row: six readout tiles with a 2-minute trace each. Middle: the task manager (grouped by what each program is
+     for Pepa, or every process) and the storage window (disks + the folders that use them). Bottom: cores + host,
+     GPU detail, network + Pepa's own links. Everything is read inside WSL, where Pepa runs. */
+  #system { padding: 14px; gap: 14px; overflow: hidden; grid-template-columns: repeat(30, minmax(0, 1fr));
+    grid-template-rows: 156px minmax(0, 1fr) auto; }
+  #system .sgt { grid-column: span 6; display: flex; flex-direction: column; min-width: 0; }
+  #system .sgv { display: flex; align-items: center; gap: 10px; padding: 8px 12px 2px; min-width: 0; }
+  #system .sgv b { font: 700 30px/1 var(--mono); color: #e9fbff; text-shadow: 0 0 12px rgba(111,214,238,.45); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #system .sgv b small { font-size: 13px; color: var(--muted); margin-left: 3px; text-shadow: none; }
+  #system .sgv canvas { flex: 1; min-width: 0; height: 42px; }
+  #system .sgs { padding: 4px 12px 8px; font: 600 10.5px/1.45 var(--mono); color: var(--muted); letter-spacing: .03em; min-height: 32px; min-width: 0; }
+  #system .sgs .ln { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #system .sgs em { font-style: normal; color: var(--text); }
+  #system .gone-npu { font-size: 15px; letter-spacing: .14em; color: var(--dim); text-shadow: none; padding: 8px 0; }
+  #system #sgNpuS { font-family: var(--sans); font-weight: 500; font-size: 11.5px; letter-spacing: 0; line-height: 1.3;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; padding-top: 0; }
+  #system .sgprocs { grid-column: span 17; display: flex; flex-direction: column; min-height: 0; }
+  #system .sgstore { grid-column: span 13; display: flex; flex-direction: column; min-height: 0; }
+  #system .sgcores { grid-column: span 10; } #system .sggpu { grid-column: span 10; } #system .sgnet { grid-column: span 10; }
+  #system .sgtabs { display: inline-flex; gap: 2px; margin-left: 12px; }
+  #system .sgtabs span { cursor: pointer; font: 700 10px/1 var(--mono); letter-spacing: .12em; padding: 4px 8px; color: var(--chip-tx); background: var(--chip); border: 1px solid var(--frame-lo); }
+  #system .sgtabs span.on { color: #061418; background: var(--purple); border-color: var(--purple); }
+  #system .head .num:last-child { margin-left: auto; }
+  #system .sgtable { flex: 1; min-height: 0; overflow: auto; }
+  #system table { width: 100%; border-collapse: collapse; font: 500 12.5px/1.3 var(--sans); }
+  #system thead th { position: sticky; top: 0; z-index: 1; background: #0d2228; text-align: right; padding: 7px 10px; font: 700 9.5px/1 var(--mono);
+    letter-spacing: .12em; color: var(--muted); border-bottom: 1px solid var(--rule); cursor: pointer; white-space: nowrap; user-select: none; }
+  #system thead th:first-child { text-align: left; } #system thead th.on { color: var(--gold); }
+  #system thead th.on::after { content: " ▼"; font-size: 8px; }
+  #system tbody td { padding: 5px 10px; border-bottom: 1px solid rgba(31,70,80,.55); text-align: right; white-space: nowrap; font: 600 11.5px/1.3 var(--mono);
+    color: var(--chip-tx); font-variant-numeric: tabular-nums; position: relative; }
+  #system tbody td:first-child { text-align: left; font: 500 12.5px/1.3 var(--sans); color: var(--text); max-width: 0; width: 46%; overflow: hidden; text-overflow: ellipsis; }
+  #system tbody td:first-child small { color: var(--dim); font: 500 10.5px/1 var(--mono); margin-left: 6px; }
+  #system tbody td.heat { background: linear-gradient(90deg, transparent calc(100% - var(--w, 0%)), rgba(111,214,238,.16) calc(100% - var(--w, 0%))); }
+  #system tbody td.heat.hot { background: linear-gradient(90deg, transparent calc(100% - var(--w, 0%)), rgba(255,178,30,.22) calc(100% - var(--w, 0%))); color: var(--gold); }
+  #system tbody tr:hover td { background-color: rgba(111,214,238,.06); }
+  #system tbody tr.pepa td:first-child::before { content: ""; display: inline-block; width: 7px; height: 8px; margin-right: 7px; background: var(--gold);
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); vertical-align: 0; }
+  #system td.empty { text-align: center !important; color: var(--dim); padding: 20px; }
+  #system .sgdisks { padding: 10px 12px 4px; display: grid; gap: 8px; }
+  #system .sgdisk .t { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font: 600 11px/1.3 var(--mono); color: var(--muted); }
+  #system .sgdisk .t b { color: var(--text); }
+  #system .sgseg { height: 12px; margin-top: 5px; display: flex; gap: 2px; }
+  #system .sgseg i { flex: 1; background: #0a1a1d; border: 1px solid var(--rule); }
+  #system .sgseg i.u { background: linear-gradient(180deg, #8ae9ff, var(--purple)); border-color: var(--purple); box-shadow: 0 0 6px rgba(111,214,238,.35); }
+  #system .sgseg.warn i.u { background: linear-gradient(180deg, #ffd27a, var(--gold)); border-color: var(--gold); }
+  #system .sgseg.full i.u { background: linear-gradient(180deg, #ff8fa3, var(--red)); border-color: var(--red); }
+  #system .sgfold { flex: 1; min-height: 0; overflow: auto; padding: 4px 12px; display: grid; align-content: start; gap: 3px; }
+  #system .sgf { display: grid; grid-template-columns: minmax(0, 1fr) 74px; gap: 2px 10px; padding: 4px 0; border-bottom: 1px solid rgba(31,70,80,.5); }
+  #system .sgf .n { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #system .sgf .n small { color: var(--dim); font: 500 10px/1 var(--mono); margin-left: 6px; }
+  #system .sgf .s { font: 700 11.5px/1.3 var(--mono); color: var(--chip-tx); text-align: right; }
+  #system .sgf .bar2 { grid-column: 1 / -1; height: 4px; background: #0a1a1d; }
+  #system .sgf .bar2 i { display: block; height: 100%; width: var(--w); background: var(--purple); box-shadow: 0 0 5px rgba(111,214,238,.5); }
+  #system .sgf.pepa .bar2 i { background: var(--gold); box-shadow: 0 0 5px rgba(255,178,30,.5); }
+  #system .sgf.sgsys .bar2 i { background: var(--dim); box-shadow: none; }
+  #system .sgfoot { padding: 6px 12px 10px; font: 600 10px/1.4 var(--mono); color: var(--dim); letter-spacing: .04em; }
+  #system .sgcorebars { display: grid; grid-template-columns: repeat(var(--n, 16), minmax(0, 1fr)); gap: 4px; padding: 10px 12px 6px; }
+  #system .sgcore { height: 44px; background: #0a1a1d; border: 1px solid var(--rule); position: relative; overflow: hidden; }
+  #system .sgcore i { position: absolute; left: 0; right: 0; bottom: 0; height: var(--h, 0%); background: linear-gradient(0deg, var(--purple), #9ff3ff); opacity: .85; transition: height .4s; }
+  #system .sgcore.hot i { background: linear-gradient(0deg, var(--orange), var(--gold)); }
+  #system .sgcore span { position: absolute; left: 0; right: 0; top: 2px; text-align: center; font: 700 8px/1 var(--mono); color: var(--dim); }
+  #system .sgkv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; padding: 8px 12px 10px; font: 600 11px/1.35 var(--mono); }
+  #system .sgkv i { font-style: normal; color: var(--dim); letter-spacing: .08em; white-space: nowrap; }
+  #system .sgkv span { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+  #system .sgsvc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; padding: 0 12px 10px; font: 600 10.5px/1.3 var(--mono); }
+  #system .sgsvc div { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+  #system .sgsvc .hex { width: 8px; height: 9px; }
+  @media (max-height: 820px), (max-width: 1200px) { #system { overflow: auto; grid-template-rows: none; } #system .sgt { height: 156px; } #system .sgprocs, #system .sgstore { height: 460px; }
+    #system .sgprocs { grid-column: span 30; } #system .sgstore, #system .sgcores, #system .sggpu, #system .sgnet { grid-column: span 15; } }
+  /* END keys and folder drill-down (2026-12-09 evening) */
+  #system thead th.act, #system tbody td.act { width: 64px; text-align: center; padding: 3px 6px; }
+  #system thead th.act { cursor: default; }
+  #system .sgend { font: 700 9.5px/1 var(--mono); letter-spacing: .12em; padding: 4px 8px; color: #ffd0d5; background: rgba(244,63,94,.12);
+    border: 1px solid rgba(244,63,94,.55); border-radius: 3px; cursor: pointer; }
+  #system .sgend:hover { background: rgba(244,63,94,.32); color: #fff; box-shadow: 0 0 8px rgba(244,63,94,.45); }
+  #system .sgend.soft { color: var(--gold); background: rgba(255,178,30,.10); border-color: rgba(255,178,30,.55); }
+  #system .sgend.soft:hover { background: rgba(255,178,30,.28); box-shadow: 0 0 8px rgba(255,178,30,.4); }
+  #system .sglock { color: var(--dim); font: 700 11px/1 var(--mono); cursor: help; }
+  #system .sgtable.hold thead th:last-child { color: var(--gold); }
+  #system .sgf[data-path] { cursor: pointer; }
+  #system .sgf[data-path]:hover .n { color: #fff; }
+  #system .sgf[data-path]:hover .bar2 { box-shadow: 0 0 0 1px rgba(111,214,238,.35); }
+  #system .sgf .n .go { color: var(--purple); margin-left: 6px; font: 700 10px/1 var(--mono); opacity: 0; }
+  #system .sgf[data-path]:hover .n .go { opacity: 1; }
+  #system .sgf.files .n { color: var(--muted); font-style: italic; }
+  #system .sgcrumb { display: flex; align-items: center; gap: 8px; padding: 8px 12px 6px; border-bottom: 1px solid var(--rule); min-width: 0; flex-wrap: wrap; }
+  #system .sgcrumb .p { font: 700 11.5px/1.3 var(--mono); color: var(--text); overflow-wrap: anywhere; min-width: 0; flex: 1 1 160px; }
+  #system .sgcrumb .p small { color: var(--gold); margin-left: 8px; }
+  #system .sgcrumb button { font: 700 9.5px/1 var(--mono); letter-spacing: .12em; padding: 5px 8px; color: var(--chip-tx); background: var(--chip);
+    border: 1px solid var(--frame-lo); border-radius: 3px; cursor: pointer; white-space: nowrap; }
+  #system .sgcrumb button:hover { color: #061418; background: var(--purple); }
+  /* ================= VOICE LINK (2026-12-09) =================
+     Kumar: "the mic should just type the words and it should be able to use while im typing aswell so we need a send
+     button and a mic button think of a creative codelyoko why to put it". So: [ATTACH] [screen] [VOICE|SEND].
+     The VOICE key is a scanner pod docked to the send key: while it listens, rings rise through it like a scanner
+     (faster and brighter when you speak) and the readout line says VOICE LINK. Each time you pause, what you said is
+     typed in where the cursor is, with a short sweep over the screen. */
+  body .panel.composer { grid-template-columns: 48px auto auto auto minmax(0, 1fr) auto 52px 74px; }
+  body .panel.composer > .send.lkey, body .panel.composer.max > .send { grid-column: 8; }
+  body .panel.composer > .send.lkey { border-top-left-radius: 3px; }
+  body .panel.composer > .send[data-mode="send"] .i-send { display: block; }
+  body .panel.composer > #micBtn.mic { display: grid !important; grid-row: 5 / 7; grid-column: 7; align-self: end; justify-self: start;
+    width: 60px; height: 66px; margin: 0; position: relative; overflow: hidden; color: var(--purple); border-radius: 8px 3px 3px 3px;
+    grid-template-rows: minmax(0, 1fr) auto; padding: 8px 0 6px; cursor: pointer; transition: color .15s, border-color .15s, box-shadow .08s linear; }
+  body .panel.composer.max > #micBtn.mic { grid-row: 5 / 7; grid-column: 7; }
+  body .panel.composer > #micBtn svg { width: 22px; height: 22px; position: relative; z-index: 1; }
+  body .panel.composer > #micBtn .i-wait { display: none; }
+  body .panel.composer > #micBtn .i-mic, body .panel.composer > #micBtn.rec .i-mic { display: block; }
+  body .panel.composer > #micBtn.busy .i-mic { display: none; }
+  body .panel.composer > #micBtn.busy .i-wait { display: block; color: var(--gold); animation: micSpin 1s linear infinite; }
+  body .panel.composer > #micBtn .rings { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .2s; }
+  body .panel.composer > #micBtn .rings i { position: absolute; left: 8px; right: 8px; bottom: -6px; height: 7px; border: 1.5px solid currentColor;
+    border-radius: 50%; box-shadow: 0 0 6px currentColor, inset 0 0 4px currentColor; animation: vlRise var(--vl-speed, 1.6s) linear infinite; }
+  body .panel.composer > #micBtn .rings i:nth-child(2) { animation-delay: calc(var(--vl-speed, 1.6s) / -3); }
+  body .panel.composer > #micBtn .rings i:nth-child(3) { animation-delay: calc(var(--vl-speed, 1.6s) / -1.5); }
+  @keyframes vlRise { 0% { transform: translateY(0) scaleX(.7); opacity: 0; } 12% { opacity: 1; } 80% { opacity: .8; } 100% { transform: translateY(-74px) scaleX(1); opacity: 0; } }
+  body .panel.composer > #micBtn.rec { color: #9ff3ff; border-color: var(--purple);
+    background: radial-gradient(ellipse at 50% 100%, rgba(111,214,238, calc(.18 + var(--lvl, 0) * .45)), transparent 70%), linear-gradient(180deg, rgba(255,255,255,.08), rgba(0,0,0,.15)), var(--chip);
+    box-shadow: 0 0 calc(6px + var(--lvl, 0) * 24px) rgba(111,214,238, calc(.35 + var(--lvl, 0) * .5)), inset 0 0 12px rgba(111,214,238,.25); }
+  body .panel.composer > #micBtn.rec .rings { opacity: 1; }
+  body .panel.composer > #micBtn.rec .plate { opacity: 1; box-shadow: 0 0 8px currentColor; animation: lkeyBlink 1.1s steps(2, jump-none) infinite; }
+  body .panel.composer > #micBtn.busy { cursor: progress; }
+  /* the VOICE LINK readout, in the free part of the readout line */
+  body .panel.composer > .vlink { grid-row: 6; grid-column: 5; position: relative; z-index: 1; height: 23px; margin: 0 0 1px -8px; padding: 0 10px;
+    display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; white-space: nowrap; font: 600 10px/1 var(--mono); letter-spacing: .12em; color: #9ff3ff; }
+  body .panel.composer > .vlink[hidden] { display: none !important; }
+  body .panel.composer > .vlink::before { content: ""; width: 7px; height: 8px; flex: none; background: currentColor; filter: drop-shadow(0 0 4px currentColor);
+    clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); animation: wkBlink 1s steps(2) infinite; }
+  body .panel.composer > .vlink .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 11px; }
+  body .panel.composer > .vlink .bars i { width: 3px; height: calc(2px + var(--h, 0) * 9px); background: currentColor; box-shadow: 0 0 4px currentColor; transition: height .08s linear; }
+  body .panel.composer > .vlink .dec { color: var(--gold); }
+  body .panel.composer > .vlink .tip { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+  body .panel.composer > .vlink.busy { color: var(--gold); }
+  body .panel.composer.vl-in > .cscreen { animation: vlSweep .6s ease-out; }
+  @keyframes vlSweep { 0% { box-shadow: inset 0 3px 8px rgba(0,0,0,.5), inset 0 0 0 1px rgba(159,243,255,.9), 0 0 18px rgba(111,214,238,.45); }
+    100% { box-shadow: inset 0 3px 8px rgba(0,0,0,.5); } }
+  @media (prefers-reduced-motion: reduce) { body .panel.composer > #micBtn .rings i, body .panel.composer > .vlink::before, body .panel.composer.vl-in > .cscreen { animation: none !important; } }
+  body.calm .panel.composer > #micBtn .rings i { animation-duration: 3s; }
   /* ================= NOTICES + ASK WINDOW (2026-12-08) =================
      Kumar: the pop-up messages sat on top of keys ("i cant click it"), and the browser's own "localhost says" boxes
      were not Pepa's look. Every pop-up message goes to ONE stack (#notes) that lies on the status line under the top
@@ -1502,8 +1679,9 @@
     <a href="#energy" data-p="energy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg>ENERGY</a>
     <a href="#files" data-p="files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6h7l2 2h9v11H3z"/></svg>FILES</a>
     <a href="#skills" data-p="skills" title="Skills &amp; Tools"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14.7 6.3a4 4 0 0 0 5 5l-8.4 8.4a2.1 2.1 0 0 1-3-3z"/><path d="M14.7 6.3 17 4l3 3-2.3 2.3"/><path d="M5 3l1 2.5L8.5 6.5 6 7.5 5 10 4 7.5 1.5 6.5 4 5.5z"/></svg>SKILLS<span style="margin-top:-3px">&amp; TOOLS</span></a>
-    <a href="#desktop" data-p="desktop"><span class="dotb" id="navDesk" hidden></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/></svg>DESKTOP</a>
     <a href="#map" data-p="map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6M12 15v6M3 12h6M15 12h6"/></svg>MAP</a>
+    <a href="#desktop" data-p="desktop"><span class="dotb" id="navDesk" hidden></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="4" width="18" height="12"/><path d="M8 20h8M12 16v4"/></svg>DESKTOP</a>
+    <a href="#system" data-p="system" class="need-system" title="System report: CPU, RAM, GPU, network, storage and what is using them"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="16" height="16"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/><path d="M8 15l2.5-3 2 2L16 9"/></svg>SYSTEM</a>
     <div class="spacer"></div>
     <a href="#settings" data-p="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>SECTOR 5</a>
   </nav>
@@ -1572,17 +1750,19 @@
       <div class="panel composer" id="composer">
         <div class="cmds" id="cmds" hidden></div>
         <div class="replybar" id="replyBar" hidden></div>
+        <div class="holdbar" id="holdBar" hidden></div>
         <div class="pending" id="pending"></div>
         <div class="voicebar need-keys" id="voiceBar" hidden></div>
         <button class="attach" id="attachBtn" title="Attach files"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 4l8 10H4z"/><rect x="4" y="17" width="16" height="3"/></svg></button>
-        <button class="mic need-keys" id="micBtn" type="button" title="Talk to Pepa: click, speak, pause. It sends by itself." aria-label="Talk to Pepa"><svg class="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg><svg class="i-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><svg class="i-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg><svg class="i-talk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></svg></button>
+        <button class="btn lkey mic need-keys" id="micBtn" type="button" title="Voice: press and talk. Your words are typed into the box where the cursor is, and you can keep typing. Press again to stop (Ctrl+M)." aria-label="Voice typing"><span class="rings" aria-hidden="true"><i></i><i></i><i></i></span><svg class="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg><svg class="i-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg><i class="plate"></i></button>
         <div class="cscreen" aria-hidden="true"></div>
         <textarea id="input" placeholder="Message Pepa…   ( / commands · Shift+Enter new line )"></textarea>
+        <span class="vlink need-keys" id="vLink" hidden></span>
         <button class="expand" id="composeMax" title="Big box for long messages (Ctrl+Shift+Enter)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
         <button class="ctxchip" id="ctxChip" title="Context window: how full Pepa's conversation is"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="none" stroke="#24505c" stroke-width="3"/><circle id="ctxRing" cx="10" cy="10" r="8" fill="none" stroke="#6fd6ee" stroke-width="3" stroke-dasharray="0 51" transform="rotate(-90 10 10)"/></svg><span id="ctxPct">—</span></button>
         <button class="brainchip" id="brainChip" title="Model, effort and fast mode for the next job"><span id="bcModel">—</span><span class="eff" id="bcEff"></span><span class="eff" id="bcAdv" hidden></span><span class="fast" id="bcFast" hidden>⚡</span><span class="caret">▲</span></button>
         <button class="uckey need-keys" id="ucKey" type="button" aria-pressed="false" aria-label="Ultracode" title="Ultracode: Pepa plans the job as a workflow and sends a team of helpers"><span class="ucw">ULTRACODE</span></button>
-        <button class="btn pri send lkey" id="sendBtn" title="Send (Enter)" aria-label="Send"><svg class="i-send" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z"/></svg><svg class="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg><svg class="i-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><svg class="i-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg><svg class="i-talk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></svg><i class="plate"></i></button>
+        <button class="btn pri send lkey" id="sendBtn" data-mode="send" title="Send (Enter)" aria-label="Send"><svg class="i-send" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4l14 8-14 8z"/></svg><svg class="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" stroke="none"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg><svg class="i-stop" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><svg class="i-wait" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg><svg class="i-talk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9.5v5h3.5L12 18V6L7.5 9.5z" fill="currentColor" stroke="none"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6"/><path d="M18 6.5a8 8 0 0 1 0 11"/></svg><i class="plate"></i></button>
         <div class="menu" id="brainMenu" hidden></div>
         <div class="menu ctx" id="ctxMenu" hidden></div>
         <input type="file" id="fileInput" multiple hidden>
@@ -1664,11 +1844,42 @@
       <span class="hex off" id="dHex"></span>
       <span class="label" id="dState">Desktop off</span>
       <span class="grow" id="dInfo">A live Linux desktop (XFCE) running inside WSL. Its screen fits this window. Only this computer can reach it.</span>
+      <button class="btn sm need-desksound dsound" id="dSound" type="button" aria-pressed="false" title="Desktop sound on this PC">🔊 SOUND</button>
       <a class="btn sm" id="dPop" target="_blank" hidden>⧉ NEW WINDOW</a>
       <button class="btn sm pri" id="dStart">▶ START</button>
       <button class="btn sm stop" id="dStop" hidden>■ STOP</button>
     </div>
     <div class="panel dview" id="dView"><div class="placeholder">Press START to open the Linux desktop here.<br>It uses about 300–500 MB of memory while it runs, and stops when Pepa's window closes.</div></div>
+  </section>
+
+  <!-- SYSTEM -->
+  <section class="page" id="system">
+    <div class="panel sgt" id="sgCpu"><div class="head"><span class="label">CPU</span><span class="label num" id="sgCpuL"></span></div>
+      <div class="sgv"><b id="sgCpuV">—</b><canvas id="sgCpuC"></canvas></div><div class="sgs" id="sgCpuS"></div></div>
+    <div class="panel sgt" id="sgMem"><div class="head"><span class="label">RAM</span><span class="label num" id="sgMemL"></span></div>
+      <div class="sgv"><b id="sgMemV">—</b><canvas id="sgMemC"></canvas></div><div class="sgs" id="sgMemS"></div></div>
+    <div class="panel sgt" id="sgGpu"><div class="head"><span class="label">GPU</span><span class="label num" id="sgGpuL"></span></div>
+      <div class="sgv"><b id="sgGpuV">—</b><canvas id="sgGpuC"></canvas></div><div class="sgs" id="sgGpuS"></div></div>
+    <div class="panel sgt" id="sgNet"><div class="head"><span class="label">Network</span><span class="label num" id="sgNetL"></span></div>
+      <div class="sgv"><b id="sgNetV">—</b><canvas id="sgNetC"></canvas></div><div class="sgs" id="sgNetS"></div></div>
+    <div class="panel sgt" id="sgDisk"><div class="head"><span class="label">Storage</span><span class="label num" id="sgDiskL"></span></div>
+      <div class="sgv"><b id="sgDiskV">—</b><canvas id="sgDiskC"></canvas></div><div class="sgs" id="sgDiskS"></div></div>
+    <div class="panel sgprocs">
+      <div class="head"><span class="label">Processes // task manager</span>
+        <span class="sgtabs" id="sgMode"><span data-m="group" class="on">BY PART</span><span data-m="all">ALL PROCESSES</span></span>
+        <span class="label num" id="sgProcN"></span></div>
+      <div class="sgtable" id="sgTable"><table><thead id="sgHead"></thead><tbody id="sgBody"><tr><td class="empty">Reading…</td></tr></tbody></table></div>
+    </div>
+    <div class="panel sgstore">
+      <div class="head"><span class="label">Storage // what uses it</span><button class="ibtn" id="sgRescan" title="Measure the folders again">↻ RESCAN</button></div>
+      <div class="sgdisks" id="sgDisks"></div>
+      <div class="sgcrumb" id="sgCrumb" hidden></div>
+      <div class="sgfold" id="sgFold"><div class="empty">Measuring the folders…</div></div>
+      <div class="sgfoot" id="sgFoldF"></div>
+    </div>
+    <div class="panel sgcores"><div class="head"><span class="label">CPU cores // host</span><span class="label num" id="sgHost"></span></div><div class="sgcorebars" id="sgCores"></div><div class="sgkv" id="sgHostKv"></div></div>
+    <div class="panel sggpu"><div class="head"><span class="label" id="sgGpuName">GPU</span></div><div class="sgkv" id="sgGpuKv"></div></div>
+    <div class="panel sgnet"><div class="head"><span class="label">Network // Pepa's links</span></div><div class="sgkv" id="sgNetKv"></div><div class="sgsvc" id="sgSvc"></div></div>
   </section>
 
   <!-- MAP -->
@@ -1741,13 +1952,14 @@
         <div class="set"><div class="k">WhatsApp <span class="ready" id="rWa">…</span><small id="dWa">Pepa's own number (WhatsApp Web on her desktop). She answers only you and can call you.</small></div><span class="sw" id="sWa" data-k="whatsapp"><span>ON</span><span>OFF</span></span></div>
         <div class="set"><div class="k">Web page<small>localhost only</small></div><span class="num muted" id="sPort"></span></div>
       </div>
-      <div class="panel sgroup need-keys"><div class="head"><span class="label">Voice // mic</span></div><div class="desc">While the message box is empty, the send key is the mic key: press it, speak, pause. Your words are turned into text on this PC (nothing is sent to a speech service).</div>
-        <div class="set"><div class="k">Speak her answers<small>When you talked to Pepa, she answers out loud too (English voice, made on this PC). Typed messages stay text only. There is no Sinhala voice yet: Sinhala answers show as text</small></div><span class="sw" id="sVoiceRep" data-k="voice_replies"><span>ON</span><span>OFF</span></span></div>
-        <div class="set"><div class="k">Send when I stop talking<small>Off = what you said goes into the message box first, so you can fix it before sending</small></div><span class="sw" id="sVoiceSend" data-k="voice_send"><span>ON</span><span>OFF</span></span></div>
-        <div class="set"><div class="k">Conversation mode<small>After Pepa answers out loud, the mic opens again by itself (this browser only)</small></div><span class="sw" id="sVoiceLoop"><span>ON</span><span>OFF</span></span></div>
+      <div class="panel sgroup need-keys"><div class="head"><span class="label">Voice // mic</span></div><div class="desc">The VOICE key next to Send types what you say into the message box, where the cursor is. You can keep typing while it listens; press Send when you are ready. Your words are turned into text on this PC (nothing is sent to a speech service).</div>
+        <div class="set" hidden><div class="k">Speak her answers<small>When you talked to Pepa, she answers out loud too (English voice, made on this PC). Typed messages stay text only. There is no Sinhala voice yet: Sinhala answers show as text</small></div><span class="sw" id="sVoiceRep" data-k="voice_replies"><span>ON</span><span>OFF</span></span></div>
+        <div class="set" hidden><div class="k">Send when I stop talking<small>Off = what you said goes into the message box first, so you can fix it before sending</small></div><span class="sw" id="sVoiceSend" data-k="voice_send"><span>ON</span><span>OFF</span></span></div>
+        <div class="set" hidden><div class="k">Conversation mode<small>After Pepa answers out loud, the mic opens again by itself (this browser only)</small></div><span class="sw" id="sVoiceLoop"><span>ON</span><span>OFF</span></span></div>
       </div>
       <div class="panel sgroup"><div class="head"><span class="label">Session // look</span></div>
         <div class="set"><div class="k">Current session<small class="num" id="sSess">—</small></div><button class="btn sm" id="sReset">↺ RESET</button></div>
+        <div class="set"><div class="k">Wait 1.5 s before sending<small>A sent message waits above the box with ✕ CANCEL (or Esc) first. / commands always go at once (this browser only)</small></div><span class="sw" id="sHold"><span>ON</span><span>OFF</span></span></div>
         <div class="set"><div class="k">Reduce motion<small>Stops the pulsing lights (this browser only)</small></div><span class="sw" id="sCalm"><span>ON</span><span>OFF</span></span></div>
         <div class="set"><div class="k">Start-up animation<small>Plays when Pepa's window opens; a short one when she comes back after a restart</small></div><span style="display:flex;gap:8px;align-items:center"><button class="btn sm" id="sBootTest">▶ PLAY</button><select id="sBootFx"><option value="full">Full</option><option value="short">Short</option><option value="off">Off</option></select></span></div>
         <div class="set"><div class="k">Sound effects<small>Start-up, READY, sleep and wake sounds (made in the browser). Your own start-up sound: put it at <code>~/pepa/storage/sounds/startup.mp3</code> (Files page)</small></div><span style="display:flex;gap:8px;align-items:center"><button class="btn sm" id="sSfxTest">▶ TEST</button><input type="range" id="sSfxVol" min="0" max="100" step="5" style="width:90px;accent-color:#6fd6ee" title="Volume"><span class="sw" id="sSfx"><span>ON</span><span>OFF</span></span></span></div>
@@ -1923,6 +2135,7 @@ function show() {
   if (page === 'desktop') loadDesktop();
   if (page === 'squad') { loadEarlier(); renderSquad(); }
   if (page === 'map') startMap();
+  if (page === 'system') sysStart(); else if (typeof sysStop === 'function') sysStop();
   if (page === 'settings') s5Start();
   if (page === 'console') scrollChat(true);
   document.body.dataset.page = page;
@@ -1961,7 +2174,7 @@ function qCard(it, i) {
     : it.via ? qChip(tierOf(it.via), modelName(it.via), 'The quick-reply model read your message and put it in the queue')
     : it.queued ? '<span class="qsys" title="No model was involved: it went straight into the queue">DIRECT</span>' : '';
   return `<div class="qcard${i ? '' : ' next'}">
-    <div class="qhead"><span class="qpos">${String(i + 1).padStart(2, '0')}</span>${i ? '' : '<span class="qstate">NEXT</span>'}<span class="qwait" title="Time in the queue"></span><button class="qx" data-qdel="${i}" title="Remove from the queue" aria-label="Remove from the queue">✕</button></div>
+    <div class="qhead"><span class="qpos">${String(i + 1).padStart(2, '0')}</span>${i ? '' : '<span class="qstate">NEXT</span>'}<span class="qwait" title="Time in the queue"></span><button class="qx qpush need-queuepush" data-qpush="${i}" title="Run now: start this in its own helper run, next to Pepa's current job" aria-label="Run now in a helper">⇉</button><button class="qx" data-qdel="${i}" title="Remove from the queue" aria-label="Remove from the queue">✕</button></div>
     <div class="qbody">
       <div class="qtext" title="${esc(body)}">${body ? esc(body) : '<span class="muted">(file only)</span>'}</div>
       ${files.length ? `<div class="qfiles">${files.map(f => `<span class="qfile" title="${esc(f)}">⏏ ${esc(f)}</span>`).join('')}</div>` : ''}
@@ -1970,23 +2183,59 @@ function qCard(it, i) {
       ${adv || bk.length ? `<div class="qalso">${adv ? `<span class="qgrp" title="A stronger model Pepa consults during the job"><i>+ ADVISOR</i><span class="row">${qBrain(adv)}</span></span>` : ''}${bk.length ? `<span class="qgrp" title="Takes over only if Claude hits its limit or is down"><i>BACKUP</i><span class="row">${bk.map(qBrain).join('')}</span></span>` : ''}</div>` : ''}
     </div></div>`;
 }
+function pushCard(r) {  // a task Kumar pushed out of the queue: running now in its own helper run
+  const { body, files } = qSplit(r.task);
+  return `<div class="qcard pushed" data-pushed="${esc(r.id)}">
+    <div class="qhead"><span class="qpos">⇉</span><span class="qstate">HELPER RUN</span><span class="qrun" data-since="${esc(r.started || '')}" title="Running for"></span><button class="qx" data-qstop="${esc(r.id)}" title="Stop this helper run" aria-label="Stop this helper run">■</button></div>
+    <div class="qbody">
+      <div class="qtext" title="${esc(body)}">${body ? esc(body) : '<span class="muted">(file only)</span>'}</div>
+      ${files.length ? `<div class="qfiles">${files.map(f => `<span class="qfile" title="${esc(f)}">⏏ ${esc(f)}</span>`).join('')}</div>` : ''}
+      <div class="qmeta">STARTED <b>${hhmm(r.started)}</b> · RUNS NEXT TO THE CURRENT JOB</div>
+    </div></div>`;
+}
+const p2 = (n) => String(n).padStart(2, '0');
 function renderQueue() {
-  const items = qItems();
-  $('qCount').textContent = S.queued + ' waiting';
-  const key = JSON.stringify(items.map(it => ({ ...it, waited: 0 })));
+  const items = qItems(), runs = (S.pushed || []);
+  $('qCount').textContent = S.queued + ' waiting' + (runs.length ? ` · ${runs.length} pushed` : '');
+  const key = JSON.stringify(items.map(it => ({ ...it, waited: 0 }))) + JSON.stringify(runs);
   if (key !== qShown) {  // redrawn only when something changed: a redraw between press and release would swallow a click on ✕
     qShown = key;
-    $('qList').innerHTML = items.length ? items.map(qCard).join('')
+    $('qList').innerHTML = runs.map(pushCard).join('') + (items.length ? items.map(qCard).join('')
       + (items.length > 1 ? '<button class="ibtn danger qclear" data-qclear title="Remove everything that is waiting. The current job keeps running.">✕ CLEAR ALL</button>' : '')
-      : '<div class="relay"><span class="hex idle" style="margin-top:3px"></span><div><b>QUEUE CLEAR</b><span>Nothing is waiting. Work you send while Pepa is busy lines up here.</span></div></div>';
+      : runs.length ? '' : '<div class="relay"><span class="hex idle" style="margin-top:3px"></span><div><b>QUEUE CLEAR</b><span>Nothing is waiting. Work you send while Pepa is busy lines up here.</span></div></div>');
   }
-  const p2 = (n) => String(n).padStart(2, '0');
-  $('qList').querySelectorAll('.qwait').forEach((el, i) => {  // the wait clocks tick without a redraw
+  $('qList').querySelectorAll('.qrun').forEach(el => {
+    const s = Date.parse(el.dataset.since), w = isNaN(s) ? null : Math.max(0, Math.floor((Date.now() - s) / 1000));
+    el.className = 'qwait qrun';
+    el.textContent = w == null ? '' : `${p2(Math.floor(w / 3600))}:${p2(Math.floor(w % 3600 / 60))}:${p2(w % 60)}`;
+  });
+  $('qList').querySelectorAll('.qwait:not(.qrun)').forEach((el, i) => {  // the wait clocks tick without a redraw
     const w = items[i] && items[i].waited;
     el.textContent = w == null ? '' : `${p2(Math.floor(w / 3600))}:${p2(Math.floor(w % 3600 / 60))}:${p2(w % 60)}`;
   });
 }
 /* queue: take waiting work out. The bot then tells Pepa (a line in the chat + a note with her next job). */
+$('qList').addEventListener('click', async (e) => {   // ⇉ run now in a helper / ■ stop a pushed task
+  const pb = e.target.closest('[data-qpush]'), sb = e.target.closest('[data-qstop]');
+  if (!S || (!pb && !sb)) return;
+  e.stopImmediatePropagation();
+  if (sb) {
+    if (!await ask('Stop this helper run? What it already made stays.', { ok: 'STOP IT', danger: true, title: 'Queue // helper run' })) return;
+    try { await api('/api/queue/push/stop', { id: sb.dataset.qstop }); toast('Stopping the helper run'); } catch (er) { toast(er.message, true); }
+    return pollLive();
+  }
+  const shown = S.queue[+pb.dataset.qpush]; if (!shown) return;
+  const it0 = qItems()[+pb.dataset.qpush] || {}, main = (it0.plan || []).find(x => x.role === 'main');
+  if (!await ask(`Start this now in its own helper run, next to Pepa's current job?${main && main.brain === 'claude' ? ' It runs on ' + modelName(main.model) + '.' : ''} It can use the desktop and the GPU too, so heavy work may slow her current job down.\n\n"${shown.length > 160 ? shown.slice(0, 160) + '…' : shown}"`, { ok: '⇉ RUN NOW', title: 'Queue // push to a helper' })) return;
+  try {
+    const now = (await api('/api/queue')).queue;
+    const it = now.find(x => x.n === +pb.dataset.qpush + 1 && x.text.startsWith(shown)) || now.find(x => x.text.startsWith(shown));
+    if (!it) { toast('Pepa already started that one, or it is gone.', true); return pollLive(); }
+    await api('/api/queue/push', { n: it.n, text: shown });
+    toast('Started in a helper run');
+  } catch (er) { toast(er.message, true); }
+  pollLive();
+}, true);
 $('qList').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-qdel],[data-qclear]');
   if (!b || !S) return;
@@ -2231,8 +2480,12 @@ function renderChat() {
 }
 function scrollChat(force) { const b = $('msgs'); if (force || b.scrollHeight - b.scrollTop - b.clientHeight < 160) b.scrollTop = b.scrollHeight; }
 async function pollMessages() {
+  if (pollMessages.busy) { pollMessages.again = true; return; }   // one poll at a time, or two polls add the same message twice
+  pollMessages.busy = true;
   try {
     const d = await api('/api/messages?after=' + lastId);
+    const seen = new Set(allMsgs.map(m => m.id));
+    d.messages = d.messages.filter(m => m.id > lastId && !seen.has(m.id));
     if (!d.messages.length) return;
     const first = lastId === 0;
     lastId = d.messages[d.messages.length - 1].id;
@@ -2244,6 +2497,7 @@ async function pollMessages() {
     try { extrasMsgs(d.messages); } catch (e) { console.warn('extrasMsgs', e); }
     if (near) scrollChat(true);
   } catch (e) { /* the live poll shows offline */ }
+  finally { pollMessages.busy = false; if (pollMessages.again) { pollMessages.again = false; setTimeout(pollMessages, 0); } }
 }
 $('filters').onclick = (e) => { const f = e.target.dataset.f; if (!f) return; filter = f; [...$('filters').children].forEach(s => s.classList.toggle('on', s.dataset.f === f)); renderChat(); };
 let replyTo = null;
@@ -2306,20 +2560,62 @@ $('cmds').onclick = (e) => { const c = e.target.closest('[data-c]'); if (c) { in
 input.addEventListener('keydown', (e) => {
   const big = $('composer').classList.contains('max');
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.shiftKey) { e.preventDefault(); composeBig(!big); return; }
-  if (e.key === 'Enter' && !e.isComposing && (big ? (e.ctrlKey || e.metaKey) : !e.shiftKey)) { e.preventDefault(); send(); }
+  if (e.key === 'Enter' && !e.isComposing && (big ? (e.ctrlKey || e.metaKey) : !e.shiftKey)) { e.preventDefault(); sendKey(); }
   else if (e.key === 'Escape' && big) { e.preventDefault(); composeBig(false); }
   else if (e.key === 'Escape' && replyTo) { e.preventDefault(); setReply(null); } });
 $('sendBtn').onclick = () => sendKey();
+/* HOLD BEFORE SEND (2026-12-09), Kumar: "make a way to stop a msg going to the chat like cancel button like 1.5 sec
+   before it going". The box empties at once (keep typing), the message waits above it with ✕ CANCEL (or Esc), then
+   goes. Cancel puts it back in the box with its files and reply. / commands (like /stop) go at once. Sending another
+   message, or Enter on an empty box, sends the waiting one now; leaving the page sends it too. Settings can turn it off. */
+const HOLD_MS = 1500;
+let HOLD = null, SENDQ = Promise.resolve();
+const holdOn = () => localStorage.sendHold !== '0';
 async function send() {
   const text = input.value.trim();
   if (!text && !pending.length) return;
-  $('sendBtn').disabled = true;
-  const body = { text, files: pending };
+  const body = { text, files: pending.slice() };
   if (replyTo) { body.reply_to = replyTo.id; if (replyTo.quote) body.quote = replyTo.quote; }
-  try { await api('/api/send', body); input.value = ''; pending = []; renderPending(); setReply(null); composeBig(false); grow(); $('cmds').hidden = true; setTimeout(pollMessages, 250); }
-  catch (e) { toast('Could not send: ' + e.message, true); }
-  $('sendBtn').disabled = false; input.focus();
+  const snap = { text: input.value, files: pending.slice(), reply: replyTo, body };
+  input.value = ''; pending = []; renderPending(); setReply(null); composeBig(false); grow(); $('cmds').hidden = true; input.focus();
+  if (HOLD) holdFlush();                               // the one already waiting goes first
+  if (!holdOn() || text.startsWith('/')) return postSend(snap);
+  HOLD = { snap, t: setTimeout(holdFlush, HOLD_MS) };
+  holdRender();
 }
+function postSend(snap) {
+  SENDQ = SENDQ.then(async () => {
+    try { await api('/api/send', snap.body); setTimeout(pollMessages, 250); }
+    catch (e) { toast('Could not send: ' + e.message, true); holdRestore(snap); }
+  });
+  return SENDQ;
+}
+function holdFlush() { const h = HOLD; if (!h) return; clearTimeout(h.t); HOLD = null; holdRender(); postSend(h.snap); }
+function holdCancel() { const h = HOLD; if (!h) return; clearTimeout(h.t); HOLD = null; holdRender(); holdRestore(h.snap); toast('Not sent. It is back in the box.'); }
+function holdRestore(snap) {
+  const cur = input.value;
+  input.value = snap.text + (cur.trim() ? '\n' + cur : '');
+  pending = snap.files.concat(pending.filter(f => !snap.files.includes(f))); renderPending();
+  if (snap.reply && !replyTo) { const m = allMsgs.find(x => x.id === snap.reply.id); if (m) setReply(m, snap.reply.quote); }
+  grow(); input.focus(); input.setSelectionRange(snap.text.length, snap.text.length);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function holdRender() {
+  const bar = $('holdBar'), h = HOLD;
+  if (!h) { bar.hidden = true; bar.innerHTML = ''; return; }
+  const t = h.snap.body.text, f = h.snap.files.length;
+  const what = plainMd(t || '').replace(/\s+/g, ' ').trim() || (f ? '📎 ' + h.snap.files.map(x => x.split('/').pop()).join(', ') : '');
+  bar.style.setProperty('--hold', HOLD_MS / 1000 + 's');
+  bar.innerHTML = `<span class="who">SENDING…</span><span class="q" title="${esc(t)}">${esc(what)}${f && t ? ` <small style="color:var(--muted)">+ 📎 ${f}</small>` : ''}</span>`
+    + `<span><button class="now" data-h="now" title="Send it now">SEND NOW</button><button data-h="cancel" title="Don't send it: it goes back in the box (Esc)">✕ CANCEL</button></span><i class="fuse"></i>`;
+  bar.hidden = false;
+}
+$('holdBar').addEventListener('click', (e) => { const b = e.target.closest('[data-h]'); if (!b) return; if (b.dataset.h === 'cancel') holdCancel(); else holdFlush(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && HOLD) { e.preventDefault(); e.stopPropagation(); holdCancel(); } }, true);
+addEventListener('pagehide', () => {   // closing or reloading the page: the waiting message still goes
+  const h = HOLD; if (!h) return; clearTimeout(h.t); HOLD = null;
+  try { fetch('/api/send', { method: 'POST', keepalive: true, headers: { 'X-Pepa': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(h.snap.body) }); } catch (e) { }
+});
 $('stopBtn').onclick = () => api('/api/stop', {}).then(() => setTimeout(pollLive, 300));
 const doReset = async () => { if (await ask('Start a fresh session with Pepa? Her files and memory stay.', { ok: 'NEW SESSION', title: 'Pepa // reset' })) api('/api/new', {}).then(() => { toast('Fresh session started'); setTimeout(pollLive, 300); }); };
 $('resetBtn').onclick = doReset;
@@ -3211,9 +3507,268 @@ function fitDesktop() {
 // one animation frame later, never inside the observer callback: a frame resized from in there makes the viewer
 // (noVNC) pop a red "ResizeObserver loop" error box
 new ResizeObserver(() => requestAnimationFrame(fitDesktop)).observe($('dView'));
+/* ---------- desktop sound on this PC (2026-12-09) ----------
+   Kumar: "the desktop sound isnt come out for the my windows pc". The bot streams the desktop's sound
+   (GET /api/desktop/audio: raw 48 kHz stereo 16-bit) and this page plays it with Web Audio, about 0.1-0.2 s behind.
+   The 🔊 key on the DESKTOP page turns it on/off (this browser only, on by default); it plays on every page while the
+   desktop is on, and tries again by itself when the desktop starts. */
+const DS = { on: localStorage.deskSound !== '0', ac: null, gain: null, ctl: null, playing: false, t: 0, retry: 0 };
+function dsRender() {
+  const b = $('dSound'); if (!b) return;
+  b.classList.toggle('on', DS.on && DS.playing); b.classList.toggle('wait', DS.on && !DS.playing); b.classList.toggle('off', !DS.on);
+  b.setAttribute('aria-pressed', DS.on ? 'true' : 'false');
+  b.textContent = DS.on ? (DS.playing ? '🔊 SOUND ON' : '🔊 SOUND…') : '🔇 SOUND OFF';
+  b.title = !DS.on ? 'Desktop sound is off on this PC. Press to hear the desktop here.' : DS.playing ? 'You hear the desktop on this PC. Press to mute.'
+    : 'Waiting for the desktop: its sound plays here as soon as it is on. Press to mute.';
+  $('navDesk').classList.toggle('snd', DS.on && DS.playing);
+}
+async function dsLoop() {
+  if (DS.running) return; DS.running = true;
+  while (DS.on && hasFeat('desksound') && !(S && S.off)) {
+    const ctl = DS.ctl = new AbortController();
+    try {
+      if (!DS.ac) { DS.ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive', sampleRate: 48000 }); DS.gain = DS.ac.createGain(); DS.gain.connect(DS.ac.destination); }
+      if (DS.ac.state === 'suspended') DS.ac.resume().catch(() => { });
+      const r = await fetch('/api/desktop/audio', { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+      const rd = r.body.getReader(); let rest = new Uint8Array(0), t = 0;
+      DS.playing = true; dsRender();
+      for (;;) {
+        const { value, done } = await rd.read(); if (done) break;
+        let buf = value; if (rest.length) { buf = new Uint8Array(rest.length + value.length); buf.set(rest); buf.set(value, rest.length); }
+        const n = buf.length - (buf.length % 4); rest = buf.slice(n); if (!n) continue;
+        const s16 = new Int16Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + n)), frames = s16.length / 2;
+        const ab = DS.ac.createBuffer(2, frames, 48000), L = ab.getChannelData(0), R = ab.getChannelData(1);
+        for (let i = 0, j = 0; i < frames; i++, j += 2) { L[i] = s16[j] / 32768; R[i] = s16[j + 1] / 32768; }
+        const now = DS.ac.currentTime;
+        if (t < now + 0.03 || t > now + 0.45) t = now + 0.09;   // fell behind or piled up: start again just ahead
+        const src = DS.ac.createBufferSource(); src.buffer = ab; src.connect(DS.gain); src.start(t); t += ab.duration;
+      }
+    } catch (e) { if (e.name === 'AbortError') break; }
+    DS.playing = false; dsRender();
+    if (!DS.on) break;
+    await new Promise(res => { DS.retry = setTimeout(res, 4000); });   // desktop off, or the bot restarted: try again
+  }
+  DS.running = false; DS.playing = false; dsRender();
+}
+function dsSet(on) {
+  DS.on = on; localStorage.deskSound = on ? '1' : '0';
+  if (!on) { clearTimeout(DS.retry); if (DS.ctl) DS.ctl.abort(); }
+  else { if (DS.ac && DS.ac.state === 'suspended') DS.ac.resume().catch(() => { }); dsLoop(); }
+  dsRender();
+}
+$('dSound').onclick = () => dsSet(!DS.on);
+document.addEventListener('pointerdown', () => { if (DS.ac && DS.ac.state === 'suspended') DS.ac.resume().catch(() => { }); }, { capture: true, passive: true });
+setInterval(() => { if (DS.on && !DS.running && hasFeat('desksound') && !(S && S.off)) dsLoop(); dsRender(); }, 3000);
+/* ---------- SYSTEM page (2026-12-09): a task manager for Pepa's side of the PC ----------
+   GET /api/system every 2 s while the page is open (the bot samples only when asked). */
+const SY = { t: 0, busy: false, mode: 'group', sort: 'cpu', hist: { cpu: [], mem: [], gpu: [], net: [], disk: [] }, d: null };
+const fmtRate = (b) => b == null ? '—' : fmtSize(Math.round(b)) + '/s';
+const fmtGB = (b) => b == null ? '—' : (b / 2 ** 30).toFixed(b >= 100 * 2 ** 30 ? 0 : 1) + ' GB';
+const sysDur = (s) => { s = Math.max(0, Math.round(s || 0)); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${s % 60}s`; };
+function sysStart() { sysTick(); clearInterval(SY.t); SY.t = setInterval(() => { if (page !== 'system') return sysStop(); if (!document.hidden) sysTick(); }, 2000); }
+function sysStop() { clearInterval(SY.t); SY.t = 0; }   // nothing is read while the SYSTEM page isn't open (2026-12-09)
+async function sysTick(rescan) {
+  if (SY.busy) return; SY.busy = true;
+  try { const d = await api('/api/system'); SY.d = d; sysHist(d); sysRender(d); }
+  catch (e) { $('sgBody').innerHTML = `<tr><td class="empty">Couldn't read the system report: ${esc(e.message)}</td></tr>`; }
+  SY.busy = false;
+}
+function sysHist(d) {
+  const g = (d.gpu.gpus || [])[0], push = (k, v) => { const a = SY.hist[k]; a.push(v); if (a.length > 60) a.shift(); };
+  push('cpu', d.cpu.total); push('mem', d.mem.total ? 100 * d.mem.used / d.mem.total : 0); push('gpu', g && g.util != null ? g.util : 0);
+  push('net', d.net.ifaces.reduce((s, x) => s + x.rx_rate + x.tx_rate, 0)); push('disk', d.disk_io.read_rate + d.disk_io.write_rate);
+}
+function sysSpark(id, data, color, max) {
+  const c = $(id); if (!c) return;
+  const w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
+  const dpr = devicePixelRatio || 1; if (c.width !== w * dpr) { c.width = w * dpr; c.height = h * dpr; }
+  const x = c.getContext('2d'); x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, w, h);
+  x.strokeStyle = 'rgba(111,214,238,.10)'; x.lineWidth = 1;
+  for (let i = 1; i < 4; i++) { x.beginPath(); x.moveTo(0, Math.round(h * i / 4) + .5); x.lineTo(w, Math.round(h * i / 4) + .5); x.stroke(); }
+  if (data.length < 2) return;
+  const top = max || Math.max(1, ...data) * 1.15, step = w / 59, x0 = w - step * (data.length - 1);
+  x.beginPath(); data.forEach((v, i) => { const px = x0 + i * step, py = h - 2 - (h - 4) * Math.min(1, v / top); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+  x.strokeStyle = color; x.lineWidth = 1.6; x.shadowColor = color; x.shadowBlur = 6; x.stroke(); x.shadowBlur = 0;
+  x.lineTo(w, h); x.lineTo(x0, h); x.closePath();
+  const gr = x.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, color + '55'); gr.addColorStop(1, color + '00'); x.fillStyle = gr; x.fill();
+}
+function sysRender(d) {
+  const g = (d.gpu.gpus || [])[0], m = d.mem, H = d.host;
+  // tiles
+  $('sgCpuV').innerHTML = `${Math.round(d.cpu.total)}<small>%</small>`;
+  $('sgCpuL').textContent = d.cpu.load.length ? 'LOAD ' + d.cpu.load[0].toFixed(2) : '';
+  $('sgCpu').querySelector('.head').title = d.cpu.load.length ? 'Load average (1, 5, 15 minutes): ' + d.cpu.load.map(v => v.toFixed(2)).join(' ') : '';
+  const cpuName = H.cpu_model.replace(/\s+w\/.*$/, '');
+  $('sgCpuS').innerHTML = `<span class="ln" title="${esc(cpuName)}"><em>${esc(cpuName)}</em></span><span class="ln">${H.cores} threads${d.cpu.mhz ? ' · ' + (d.cpu.mhz / 1000).toFixed(2) + ' GHz' : ''}</span>`;
+  $('sgMemV').innerHTML = `${fmtGB(m.used).replace(' GB', '')}<small>/ ${fmtGB(m.total)}</small>`;
+  $('sgMemL').textContent = m.total ? Math.round(100 * m.used / m.total) + '%' : '';
+  $('sgMemS').innerHTML = `<span class="ln"><em>${fmtGB(m.available)}</em> free · cache ${fmtGB(m.cached)}</span><span class="ln">swap ${fmtGB(m.swap_used).replace(' GB', '')} / ${fmtGB(m.swap_total)}</span>`;
+  $('sgMemS').title = H.wsl ? 'This is the memory Windows gives WSL (where Pepa runs), not the whole PC' : '';
+  if (g) {
+    $('sgGpuV').innerHTML = `${g.util == null ? '—' : Math.round(g.util)}<small>%</small>`;
+    $('sgGpuL').textContent = g.temp != null ? Math.round(g.temp) + '°C' : '';
+    $('sgGpuS').innerHTML = `<span class="ln"><em>VRAM ${fmtGB(g.mem_used).replace(' GB', '')} / ${fmtGB(g.mem_total)}</em></span><span class="ln">${g.power != null ? g.power.toFixed(0) + ' W · ' : ''}${g.clock != null ? g.clock + ' MHz · ' : ''}${esc(g.pstate || '')}</span>`;
+  } else { $('sgGpuV').textContent = '—'; $('sgGpuS').textContent = d.gpu.error || 'No GPU found'; }
+  const rx = d.net.ifaces.reduce((s, x) => s + x.rx_rate, 0), tx = d.net.ifaces.reduce((s, x) => s + x.tx_rate, 0);
+  $('sgNetV').innerHTML = `<small style="margin:0 2px 0 0">↓</small>${fmtRate(rx).replace('/s', '')}`;
+  $('sgNetL').textContent = d.net.inet ? (d.net.inet.ok ? `${d.net.inet.ms} MS` : 'OFFLINE?') : '';
+  $('sgNet').querySelector('.head').title = d.net.inet ? (d.net.inet.ok ? `Claude's servers answer in ${d.net.inet.ms} ms` : 'Claude\'s servers did not answer') : '';
+  $('sgNetS').innerHTML = `<span class="ln"><em>↑ ${fmtRate(tx)}</em></span><span class="ln">${d.net.tcp_established} connections open</span>`;
+  const root = d.disks.find(x => x.mount === '/') || d.disks[0];
+  if (root) {
+    $('sgDiskV').innerHTML = `${fmtGB(root.free).replace(' GB', '')}<small>GB free</small>`;
+    $('sgDiskL').textContent = Math.round(100 * root.used / root.total) + '%';
+    $('sgDiskS').innerHTML = `<span class="ln"><em>${fmtGB(root.used)} used of ${fmtGB(root.total)}</em></span><span class="ln">read ${fmtRate(d.disk_io.read_rate)} · write ${fmtRate(d.disk_io.write_rate)}</span>`;
+  }
+  sysSpark('sgCpuC', SY.hist.cpu, '#6fd6ee', 100); sysSpark('sgMemC', SY.hist.mem, '#8dff62', 100); sysSpark('sgGpuC', SY.hist.gpu, '#ffb21e', 100);
+  sysSpark('sgNetC', SY.hist.net, '#38bdf8'); sysSpark('sgDiskC', SY.hist.disk, '#ff7a1a');
+  sysProcs(d); sysStore(d);
+  // cores + host
+  $('sgCores').style.setProperty('--n', Math.min(32, d.cpu.cores.length || 1));
+  $('sgCores').innerHTML = d.cpu.cores.map((v, i) => `<div class="sgcore${v > 80 ? ' hot' : ''}" title="Thread ${i}: ${v}%" style="--h:${v}%"><i></i><span>${i}</span></div>`).join('');
+  $('sgHost').textContent = 'UP ' + sysDur(H.uptime).toUpperCase();
+  $('sgHostKv').innerHTML = [['SYSTEM', H.os + (H.wsl ? ' (WSL)' : '')], ['KERNEL', H.kernel], ['THREADS', H.threads + ' in ' + H.procs + ' processes'],
+    ['PEPA', S ? (S.busy ? 'working' : 'free') + (S.pushed && S.pushed.length ? ` · ${S.pushed.length} pushed` : '') + ` · queue ${S.queued}` : '—']]
+    .map(([k, v]) => `<i>${k}</i><span title="${esc(v)}">${esc(v)}</span>`).join('');
+  // GPU detail
+  $('sgGpuName').textContent = g ? g.name.replace(/^NVIDIA\s+/, '') : 'GPU';
+  $('sgGpuKv').innerHTML = g ? [['USE', `${g.util ?? '—'}% core · ${g.mem_util ?? '—'}% memory bus`], ['VRAM', `${fmtGB(g.mem_used)} of ${fmtGB(g.mem_total)}`],
+    ['HEAT', g.temp != null ? g.temp.toFixed(0) + ' °C' : '—'], ['POWER', g.power != null ? g.power.toFixed(1) + ' W' + (g.power_limit ? ' of ' + g.power_limit + ' W' : '') : '—'],
+    ['CLOCK', `${g.clock ?? '—'} / ${g.clock_max ?? '—'} MHz · memory ${g.mem_clock ?? '—'} MHz`], ['STATE', `${g.pstate}${g.pcie_gen ? ' · PCIe gen ' + g.pcie_gen : ''} · driver ${g.driver}`],
+    ['USING IT', (d.gpu.procs || []).length ? d.gpu.procs.map(p => p.name + ' (' + p.pid + ')').join(', ') : 'nothing right now']]
+    .map(([k, v]) => `<i>${k}</i><span title="${esc(v)}">${esc(v)}</span>`).join('') : `<i>GPU</i><span>${esc(d.gpu.error || 'none found')}</span>`;
+  // network
+  $('sgNetKv').innerHTML = d.net.ifaces.map(x => `<i>${esc(x.name.toUpperCase())}</i><span>${esc((x.addr || []).join(' ') || '—')}</span>`
+    + `<i>TRAFFIC</i><span>↓ ${fmtRate(x.rx_rate)} ↑ ${fmtRate(x.tx_rate)} now · since start ↓ ${fmtSize(x.rx)} ↑ ${fmtSize(x.tx)}</span>`).join('')
+    + `<i>INSIDE PC</i><span>${fmtRate(d.net.local_rate)} between Pepa's own parts</span>`
+    + `<i>INTERNET</i><span>${d.net.inet ? (d.net.inet.ok ? 'Claude API answers in ' + d.net.inet.ms + ' ms' : 'Claude API not reachable: ' + esc(d.net.inet.error || '')) : 'checking…'}</span>`;
+  $('sgSvc').innerHTML = d.net.services.map(s => `<div title="port ${s.port}"><span class="hex ${s.up ? 'ok' : 'off'}"></span>${esc(s.name)}</div>`).join('');
+}
+const SYCOL = { group: [['what', 'PART OF PEPA / PROGRAM'], ['n', 'PROCS'], ['cpu', 'CPU'], ['rss', 'RAM'], ['io', 'DISK'], ['gpu_mem', 'GPU MEM']],
+  all: [['what', 'PROCESS'], ['pid', 'PID'], ['cpu', 'CPU'], ['rss', 'RAM'], ['io', 'DISK'], ['age', 'RUNNING']] };
+const PEPA_PARTS = /^(Pepa|Local brain|Google browser|WhatsApp|Live desktop|Desktop|Speech|Backup|Background job|Sound)/;
+function sysProcs(d, force) {
+  if (!force && (SY.hover || SY.asking) && $('sgBody').children.length > 1) { $('sgTable').classList.add('hold'); return; }
+  $('sgTable').classList.remove('hold');
+  const cols = SYCOL[SY.mode];
+  if (!cols.some(c => c[0] === SY.sort)) SY.sort = 'cpu';
+  $('sgHead').innerHTML = '<tr>' + cols.map(c => `<th data-s="${c[0]}" class="${SY.sort === c[0] ? 'on' : ''}">${c[1]}</th>`).join('') + '<th class="act" title="Numbers hold still while the pointer is on the list">END</th></tr>';
+  let rows = SY.mode === 'group' ? d.groups.map(x => ({ ...x })) : d.procs.map(x => ({ ...x, io: (x.io_rs || 0) + (x.io_ws || 0) }));
+  const key = SY.sort;
+  rows.sort((a, b) => key === 'what' ? String(a.what).localeCompare(b.what) : (b[key] || 0) - (a[key] || 0));
+  rows = rows.slice(0, 60);
+  SY.rows = rows;
+  const memTot = d.mem.total || 1, maxIo = Math.max(1, ...rows.map(r => r.io || 0));
+  $('sgProcN').textContent = SY.mode === 'group' ? `${d.groups.length} PARTS · ${d.host.procs} PROCESSES` : `TOP ${rows.length} OF ${d.host.procs}`;
+  const heat = (v, w, hot) => `class="heat${hot ? ' hot' : ''}" style="--w:${Math.min(100, w).toFixed(1)}%"`;
+  $('sgBody').innerHTML = rows.length ? rows.map((r, i) => {
+    const pep = PEPA_PARTS.test(r.what), cpu = `<td ${heat(r.cpu, r.cpu, r.cpu > 25)}>${r.cpu.toFixed(1)}%</td>`;
+    const ram = `<td ${heat(r.rss, 100 * r.rss / memTot, r.rss / memTot > .25)}>${fmtSize(r.rss)}</td>`, io = `<td ${heat(r.io, 100 * (r.io || 0) / maxIo, false)}>${r.io ? fmtRate(r.io) : '—'}</td>`;
+    const act = `<td class="act">${r.end ? `<button class="sgend${r.end === 'term' ? '' : ' soft'}" data-i="${i}" title="${esc(sysEndTip(r))}">${r.end === 'desktop' ? 'OFF' : r.end.startsWith('job:') || r.end.startsWith('unit:') ? 'STOP' : 'END'}</button>` : `<span class="sglock" title="${esc(r.why || '')}">🔒</span>`}</td>`;
+    if (SY.mode === 'group') return `<tr class="${pep ? 'pepa' : ''}" title="${esc(r.what)}: processes ${r.pids.join(', ')}"><td>${esc(r.what)}</td><td>${r.n}</td>${cpu}${ram}${io}<td>${r.gpu_mem ? fmtSize(r.gpu_mem) : '—'}</td>${act}</tr>`;
+    return `<tr class="${pep ? 'pepa' : ''}" title="${esc(r.cmd || r.comm)}"><td>${esc(r.what)}<small>${esc(r.comm)}</small></td><td>${r.pid}</td>${cpu}${ram}${io}<td>${sysDur(r.age)}</td>${act}</tr>`;
+  }).join('') : '<tr><td class="empty">No processes</td></tr>';
+}
+function sysStore(d) {
+  $('sgDisks').innerHTML = d.disks.map(x => {
+    const pct = x.total ? x.used / x.total : 0, n = 30, u = Math.round(pct * n);
+    return `<div class="sgdisk"><div class="t"><span><b>${esc(x.mount === '/' ? 'WSL DISK' : x.mount)}</b> · ${esc(x.fs)}${x.what ? ' · ' + esc(x.what) : ''}</span><span><b>${fmtGB(x.free)}</b> free of ${fmtGB(x.total)}</span></div>
+      <div class="sgseg${pct > .9 ? ' full' : pct > .75 ? ' warn' : ''}">${'<i class="u"></i>'.repeat(u)}${'<i></i>'.repeat(n - u)}</div></div>`;
+  }).join('');
+  const st = d.storage || {}, items = st.items || [], root = d.disks.find(x => x.mount === '/') || d.disks[0];
+  const big = Math.max(1, ...items.map(x => x.size));
+  if (SY.dir) return;                                   // looking inside a folder: that view stays until BACK
+  const key = [st.scanned, st.running, items.length, root && root.used].join('|');
+  if (SY.storeKey === key && $('sgFold').children.length) return;   // same as shown: don't redraw under the pointer
+  SY.storeKey = key; $('sgCrumb').hidden = true;
+  if (items.length) {
+    const outside = root && st.home != null ? Math.max(0, root.used - st.home - ((items.find(x => x.path === '/tmp') || {}).size || 0)) : null;
+    const list = items.concat(outside ? [{ name: 'System + programs (outside home)', path: '/', size: outside, group: 'system' }] : []).sort((a, b) => b.size - a.size);
+    $('sgFold').innerHTML = list.filter(x => x.size >= 1 << 20).map(x => `<div class="sgf ${x.group === 'pepa' ? 'pepa' : x.group === 'system' ? 'sgsys' : ''}" data-path="${esc(x.path)}" title="${esc(x.path)}: click to look inside">
+      <span class="n">${esc(x.name)}<small>${esc(x.path)}</small><span class="go">▸ OPEN</span></span><span class="s">${fmtSize(x.size)}</span><span class="bar2"><i style="--w:${(100 * x.size / Math.max(big, outside || 0)).toFixed(1)}%"></i></span></div>`).join('');
+  } else $('sgFold').innerHTML = `<div class="empty">${st.running ? 'Measuring the folders… (the first time takes a minute)' : 'No folder sizes yet. Press RESCAN.'}</div>`;
+  $('sgFoldF').textContent = st.running ? (items.length ? 'MEASURING AGAIN…' : '') : st.scanned ? `MEASURED ${new Date(st.scanned * 1000).toTimeString().slice(0, 5)} · GOLD = PEPA'S OWN · CLICK A FOLDER TO LOOK INSIDE` : '';
+}
+$('sgMode').onclick = (e) => { const m = e.target.dataset.m; if (!m) return; SY.mode = m; [...$('sgMode').children].forEach(s => s.classList.toggle('on', s.dataset.m === m)); if (SY.d) sysProcs(SY.d, true); };
+$('sgHead').onclick = (e) => { const s = e.target.closest('th') && e.target.closest('th').dataset.s; if (!s) return; SY.sort = s; if (SY.d) sysProcs(SY.d, true); };
+$('sgRescan').onclick = async () => { try { const r = await api('/api/system/rescan', {}); SY.storeKey = null; if (SY.dir) return sysDir(SY.dir.path, true); if (SY.d) { SY.d.storage = r.storage; sysStore(SY.d); } toast('Measuring the folders again'); } catch (e) { toast(e.message, true); } };
+/* ---------- SYSTEM page actions (2026-12-09 evening): END / STOP / OFF in the task manager, and a look inside any folder ---------- */
+function sysEndTip(r) {
+  if (r.end === 'desktop') return 'Turn the live desktop off (her Google browser and WhatsApp keep running)';
+  if (r.end.startsWith('job:')) return 'Stop this background job';
+  if (r.end === 'unit:pepa-llm.service') return 'Unload the local brain (frees its memory; /local loads it again)';
+  if (r.end.startsWith('unit:')) return 'Close this app Pepa opened on the desktop';
+  return SY.mode === 'group' && r.n > 1 ? `End all ${r.n} of these processes` : 'End this process';
+}
+async function sysEnd(r) {
+  const targets = SY.mode === 'group' ? (r.targets || []) : [[r.pid, r.start]];
+  if (!targets.length) return;
+  const n = targets.length, what = r.what;
+  let msg;
+  if (r.end === 'desktop') msg = `Turn the desktop off?\n\nApps open on it close. Her Google browser and WhatsApp keep running. START on the DESKTOP page turns it on again.`;
+  else if (r.end.startsWith('job:')) msg = `Stop the background job "${what.replace(/^Background job: /, '')}"?\n\nPepa gets told it was stopped. Anything it was making is left as it is.`;
+  else if (r.end === 'unit:pepa-llm.service') msg = `Unload the local brain (Qwen)?\n\nIt frees its memory. /local loads it again when you need it.`;
+  else if (r.end.startsWith('unit:')) msg = `Close "${what}" on the desktop?\n\nAnything unsaved in it is lost.`;
+  else msg = `End "${what}"${SY.mode === 'group' ? (n > 1 ? ` (${n} processes)` : '') : ` (process ${r.pid}, ${r.comm})`}?\n\nIt closes at once. Anything unsaved in it is lost.`
+    + (/Claude Code/.test(what) ? '\n\nIf this is a Claude Code session that is working for you, its work stops (it could be the one that built this page).' : '');
+  SY.asking = true;
+  try {
+    if (!await ask(msg, { ok: r.end === 'desktop' ? 'TURN OFF' : r.end === 'term' ? 'END' : 'STOP', danger: true, title: 'System // end task' })) return;
+    let res = await api('/api/system/end', { targets });
+    if (res.left && res.left.length) {
+      const left = targets.filter(t => res.left.includes(t[0]));
+      if (await ask(`"${what}" is still running after 3 seconds.\n\nForce it to close now? (It gets no chance to save anything.)`, { ok: 'FORCE CLOSE', danger: true, title: 'System // end task' }))
+        res = await api('/api/system/end', { targets: left, force: true });
+    }
+    if (res.refused && res.refused.length) toast(res.refused[0].why, true);
+    else if (res.left && res.left.length) toast(`"${what}" is still running`, true);
+    else if (res.done && res.done.length) toast(r.end === 'desktop' ? 'Desktop turned off' : r.end === 'term' ? `Ended "${what}"` : `Stopped "${what}"`);
+    else if (res.gone && res.gone.length) toast('It had already closed');
+  } catch (e) { toast(e.message, true); }
+  finally { SY.asking = false; SY.hover = false; sysTick(); if (r.end === 'desktop' && typeof loadDesktop === 'function') loadDesktop(); }
+}
+$('sgBody').addEventListener('click', (e) => { const b = e.target.closest('.sgend'); if (!b) return; const r = (SY.rows || [])[+b.dataset.i]; if (r) sysEnd(r); });
+$('sgTable').addEventListener('pointerenter', () => { SY.hover = true; });
+$('sgTable').addEventListener('pointerleave', () => { SY.hover = false; if (SY.d && !SY.asking) sysProcs(SY.d); });
+const sysInFiles = (path) => { const m = /^~\/pepa\/(storage|workspace)(\/.*)?$/.exec(path || ''); return m ? { root: m[1], path: (m[2] || '').replace(/^\//, '') } : null; };
+async function sysDir(path, fresh) {
+  SY.dir = { path, loading: true }; SY.storeKey = null;
+  $('sgCrumb').hidden = false;
+  $('sgCrumb').innerHTML = `<button data-a="back">◂ BACK</button><span class="p">${esc(path)}<small>MEASURING…</small></span>`;
+  $('sgFold').innerHTML = '<div class="empty">Measuring what is inside…</div>'; $('sgFoldF').textContent = '';
+  let d;
+  try { d = await api('/api/system/folder?path=' + encodeURIComponent(path) + (fresh ? '&t=' + Date.now() : '')); }
+  catch (e) { if (SY.dir && SY.dir.path === path) { SY.dir = null; sysStoreTop(); } return toast(e.message, true); }
+  if (!SY.dir || SY.dir.path !== path) return;          // went somewhere else meanwhile
+  SY.dir = { path: d.path, d };
+  const inF = sysInFiles(d.path);
+  $('sgCrumb').innerHTML = `<button data-a="back" title="${d.parent ? 'Up to ' + esc(d.parent) : 'Back to the overview'}">◂ BACK</button>`
+    + `<span class="p">${esc(d.path)}<small>${fmtSize(d.size)}</small></span>`
+    + (inF ? `<button data-a="files" title="Open this folder on the FILES page">FILES ▸</button>` : '')
+    + `<button data-a="ask" title="Ask Pepa what in this folder is safe to clean up (she asks before deleting anything)">ASK PEPA</button>`;
+  const rows = d.items.map(x => ({ ...x, dir: true }));
+  if (d.files >= 1 << 20) rows.push({ name: 'files right in this folder', path: '', size: d.files, dir: false });
+  rows.sort((a, b) => b.size - a.size);
+  const big = Math.max(1, ...rows.map(x => x.size));
+  $('sgFold').innerHTML = rows.length ? rows.map(x => `<div class="sgf${x.dir ? '' : ' files'}"${x.dir ? ` data-path="${esc(x.path)}" title="${esc(x.path)}: click to look inside"` : ''}>
+      <span class="n">${esc(x.name)}${x.dir ? '<span class="go">▸ OPEN</span>' : ''}</span><span class="s">${fmtSize(x.size)}</span><span class="bar2"><i style="--w:${(100 * x.size / big).toFixed(1)}%"></i></span></div>`).join('')
+    : '<div class="empty">Nothing big in here.</div>';
+  $('sgFoldF').textContent = `${d.items.length}${d.more ? '+' + d.more : ''} FOLDERS · MEASURED IN ${d.took} S · CLICK A FOLDER TO GO IN`;
+}
+function sysStoreTop() { SY.dir = null; SY.storeKey = null; $('sgCrumb').hidden = true; if (SY.d) sysStore(SY.d); }
+$('sgFold').addEventListener('click', (e) => { const r = e.target.closest('.sgf[data-path]'); if (r && r.dataset.path) sysDir(r.dataset.path); });
+$('sgCrumb').addEventListener('click', (e) => {
+  const a = e.target.closest('[data-a]'); if (!a || !SY.dir) return;
+  const d = SY.dir.d;
+  if (a.dataset.a === 'back') { const top = !d || !d.parent || (SY.d && (SY.d.storage.items || []).some(x => x.path === d.path)) || d.path === '/' || d.path === '~'; return top ? sysStoreTop() : sysDir(d.parent); }
+  if (!d) return;
+  if (a.dataset.a === 'files') { const f = sysInFiles(d.path); if (!f) return; F.root = f.root; F.path = f.path; F.sel = null; location.hash = '#files'; return; }
+  if (a.dataset.a === 'ask') askPepa(`Look at the folder ${d.path} (${fmtSize(d.size)}) and tell me what in it is safe to clean up to free space. Don't delete anything until I say yes.`);
+});
 async function loadDesktop() { try { D = await api('/api/desktop'); } catch (e) { D = null; } renderDesktop(); }
 $('dStart').onclick = async () => { $('dStart').disabled = true; $('dState').textContent = 'Starting…'; try { D = await api('/api/desktop/start', {}); } catch (e) { toast(e.message, true); } $('dStart').disabled = false; renderDesktop(); };
-$('dStop').onclick = async () => { if (!await ask('Stop the Linux desktop? Apps open in it will close.', { ok: 'STOP DESKTOP', danger: true })) return; try { D = await api('/api/desktop/stop', {}); } catch (e) { toast(e.message, true); } renderDesktop(); };
+$('dStop').onclick = async () => { if (!await ask('Turn the desktop off?\n\nApps open on it close, and it stays off until you press START. Her Google browser and WhatsApp keep running.', { ok: 'TURN OFF', danger: true })) return; try { D = await api('/api/desktop/stop', {}); } catch (e) { toast(e.message, true); } renderDesktop(); };
 
 /* ---------- settings ---------- */
 let SET = null;
@@ -3256,6 +3811,8 @@ $('sGptModel').onchange = (e) => saveSet({ gpt_model: e.target.value.trim() });
 $('sGemModel').onchange = (e) => saveSet({ gemini_model: e.target.value.trim() });
 $('sQueue').onchange = (e) => saveSet({ max_queue: Math.max(1, Math.min(20, parseInt(e.target.value) || 5)) });
 for (const id of ['sFb', 'sQuick', 'sTg', 'sFast', 'sWa', 'sUc', 'sVoiceRep', 'sVoiceSend']) $(id).onclick = (e) => { const on = e.target === $(id).children[0]; if (e.target.tagName !== 'SPAN' || e.target.parentElement !== $(id)) return; swSet(id, on); saveSet({ [$(id).dataset.k]: on }); };
+$('sHold').onclick = (e) => { if (e.target.parentElement !== $('sHold')) return; const on = e.target === $('sHold').children[0]; localStorage.sendHold = on ? '1' : '0'; swSet('sHold', on); };
+swSet('sHold', localStorage.sendHold !== '0');
 $('sCalm').onclick = (e) => { if (e.target.parentElement !== $('sCalm')) return; const on = e.target === $('sCalm').children[0]; localStorage.calm = on ? '1' : '0'; swSet('sCalm', on); document.body.classList.toggle('calm', on); };
 $('sReset').onclick = doReset;
 document.body.classList.toggle('calm', localStorage.calm === '1');
@@ -4109,6 +4666,7 @@ const lsOn = (k, def = true) => localStorage[k] === undefined ? def : localStora
 function extrasLive(busy, phase) {
   document.body.classList.toggle('f-keys', hasFeat('voice') && hasFeat('ultracode'));
   document.body.classList.toggle('f-power', hasFeat('power'));
+  for (const f of ['queuepush', 'desksound', 'system', 'look']) document.body.classList.toggle('f-' + f, hasFeat(f));
   pwrRender(); ucRender();
 }
 function extrasMsgs(msgs) {
@@ -4215,21 +4773,25 @@ function voSet(state) {
   VO.state = state;
   const b = $('micBtn'), bar = $('voiceBar');
   for (const k of ['rec', 'busy', 'talk']) b.classList.toggle(k, state === k);
-  b.title = state === 'rec' ? 'Listening. Click to send now (Esc cancels)' : state === 'busy' ? 'Turning your words into text…'
-    : state === 'talk' ? 'Pepa is speaking. Click to stop her' : 'Talk to Pepa: click, speak, pause. It sends by itself.';
+  b.title = state === 'rec' ? 'Listening: what you say is typed into the box. Press to stop (Esc)' : state === 'busy' ? 'Typing your last words…'
+    : state === 'talk' ? 'Pepa is speaking. Click to stop her' : 'Voice: press and talk. Your words are typed into the box where the cursor is, and you can keep typing. Press again to stop (Ctrl+M).';
   b.setAttribute('aria-label', b.title);
-  if (state === 'idle') { bar.hidden = true; bar.innerHTML = ''; }
+  if (state === 'idle' || state === 'rec' || state === 'busy') { bar.hidden = true; bar.innerHTML = ''; }
   else {
     bar.className = 'voicebar need-keys ' + state; bar.hidden = false;
     bar.innerHTML = state === 'rec' ? '<span class="dot"></span><b>LISTENING</b><span class="meter"><i></i></span><span class="hint">Speak, then pause: it sends by itself. Press the key again to send now.</span><button class="x" type="button" data-vx>✕ CANCEL</button>'
       : state === 'busy' ? '<span class="dot"></span><b>TURNING YOUR WORDS INTO TEXT…</b><span class="hint">Done on this PC. The first time after a while takes longer.</span>'
       : '<span class="dot"></span><b>PEPA IS SPEAKING</b><span class="hint">Press the key to stop her.</span><button class="x" type="button" data-vx>■ STOP</button>';
   }
-  if (state !== 'rec') { b.style.removeProperty('--lvl'); bar.style.removeProperty('--lvl'); }
+  if (state !== 'rec') { b.style.removeProperty('--lvl'); b.style.removeProperty('--vl-speed'); bar.style.removeProperty('--lvl'); }
   sendMode();
 }
+/* VOICE LINK (2026-12-09): the mic types what you say into the box. It keeps listening while you type; each time
+   you pause, that phrase goes to /api/voice?send=0 (text only, nothing is sent to Pepa) and is typed in where the
+   cursor is. Press the key again (or Esc) to stop. Press Send while it listens: the last words are typed, then sent. */
+const VL_PAUSE_MS = 1100, VL_IDLE_MS = 25000, VL_SEG_MAX_MS = 45000;
 async function micStart(auto) {
-  if (VO.state !== 'idle' || VO.starting) return;
+  if (VO.state === 'rec' || VO.starting) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) return toast('This browser cannot record from the microphone on this page.', true);
   speakStop();
   VO.starting = true;
@@ -4243,64 +4805,124 @@ async function micStart(auto) {
   }
   VO.starting = false; VO.used = true;
   const mime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/mp4'].find(t => MediaRecorder.isTypeSupported(t)) || '';
-  const take = VO.take = { stream, chunks: [], cancel: false, quiet: !!auto, heardAt: 0, lastLoud: 0, loudN: 0, meter: false, t0: Date.now(), timer: 0, ac: null };
-  let rec;
-  try { rec = take.rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined); }
-  catch (e) { stream.getTracks().forEach(t => t.stop()); return toast('Could not start recording: ' + e.message, true); }
-  rec.ondataavailable = (e) => { if (e.data && e.data.size) take.chunks.push(e.data); };
-  rec.onstop = () => micDone(take, rec.mimeType || mime);
-  rec.start(250);
+  const link = VO.link = { stream, mime, on: true, seg: null, decoding: 0, inflight: 0, chain: Promise.resolve(), lastSpeech: Date.now(), timer: 0, ac: null, meter: false, sendAfter: false, heardAny: false, quiet: !!auto, level: 0 };
+  VO.take = link;
+  segStart(link);
   voSet('rec');
-  try {   // sound level + noticing that you stopped talking
-    const AC = window.AudioContext || window.webkitAudioContext; take.ac = new AC();
-    const an = take.ac.createAnalyser(); an.fftSize = 1024; take.ac.createMediaStreamSource(stream).connect(an);
+  try {   // sound level + noticing each pause
+    const AC = window.AudioContext || window.webkitAudioContext; link.ac = new AC();
+    const an = link.ac.createAnalyser(); an.fftSize = 1024; link.ac.createMediaStreamSource(stream).connect(an);
     const buf = new Float32Array(an.fftSize); let floor = 0.01;
-    take.meter = true;
-    take.timer = setInterval(() => {
-      if (VO.take !== take || VO.state !== 'rec') return;
+    link.meter = true;
+    link.timer = setInterval(() => {
+      if (VO.link !== link || !link.on) return;
       an.getFloatTimeDomainData(buf);
       let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-      const rms = Math.sqrt(sum / buf.length), now = Date.now(), el = now - take.t0;
+      const rms = Math.sqrt(sum / buf.length), now = Date.now(), seg = link.seg;
       floor = rms < floor ? Math.max(rms, 0.002) : Math.min(floor * 1.015, 0.05);   // the room's own noise: drops at once, creeps up slowly
-      if (rms > Math.max(0.018, floor * 3)) { take.lastLoud = now; if (++take.loudN >= 2 && !take.heardAt) take.heardAt = now; } else take.loudN = 0;
-      const lvl = Math.min(1, rms * 7).toFixed(2);
-      $('sendBtn').style.setProperty('--lvl', lvl); $('voiceBar').style.setProperty('--lvl', lvl);
-      if (take.heardAt && now - take.lastLoud > VO_QUIET_MS) micStop();
-      else if (!take.heardAt && el > VO_WAIT_MS) micStop();
-      else if (el > VO_MAX_MS) micStop();
+      if (seg) {
+        if (rms > Math.max(0.018, floor * 3)) { seg.lastLoud = now; link.lastSpeech = now; if (++seg.loudN >= 2 && !seg.heardAt) seg.heardAt = now; } else seg.loudN = 0;
+        if (seg.heardAt && now - seg.lastLoud > VL_PAUSE_MS) segCut(link);            // a pause: type what was said
+        else if (seg.heardAt && now - seg.t0 > VL_SEG_MAX_MS) segCut(link);
+        else if (!seg.heardAt && now - seg.t0 > 8000) segCut(link, true);              // keep each silent stretch short
+      }
+      if (now - link.lastSpeech > VL_IDLE_MS) return micStop();                        // nobody talking for a while: the link closes
+      link.level = Math.min(1, rms * 7);
+      $('micBtn').style.setProperty('--lvl', link.level.toFixed(2));
+      $('micBtn').style.setProperty('--vl-speed', (1.6 - link.level * 1.0).toFixed(2) + 's');
+      vlinkLevel(link.level);
     }, 60);
-  } catch (e) { take.meter = false; }   // no meter: click the mic again to send
+  } catch (e) { link.meter = false; }   // no meter: each phrase is typed when you press the key again
+  vlinkRender();
+}
+function segStart(link) {
+  const seg = { chunks: [], t0: Date.now(), heardAt: 0, lastLoud: 0, loudN: 0, rec: null, drop: false };
+  let rec;
+  try { rec = seg.rec = new MediaRecorder(link.stream, link.mime ? { mimeType: link.mime, audioBitsPerSecond: 48000 } : undefined); }
+  catch (e) { toast('Could not start recording: ' + e.message, true); return micStop(true); }
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) seg.chunks.push(e.data); };
+  rec.onstop = () => segDone(link, seg, rec.mimeType || link.mime);
+  rec.start(250);
+  link.seg = seg;
+}
+function segCut(link, drop) {   // end this phrase and, if the link is still on, start listening for the next one at once
+  const seg = link.seg; if (!seg) return;
+  link.seg = null; seg.drop = !!drop; link.inflight++;
+  try { if (seg.rec.state !== 'inactive') seg.rec.stop(); else segDone(link, seg, ''); } catch (e) { segDone(link, seg, ''); }
+  if (link.on && VO.link === link) segStart(link);
 }
 function micStop(cancel) {
-  const take = VO.take; if (VO.state !== 'rec' || !take) return;
-  take.cancel = !!cancel;
-  clearInterval(take.timer);
-  voSet(cancel ? 'idle' : 'busy');
-  try { if (take.rec.state !== 'inactive') take.rec.stop(); } catch (e) { micDone(take, ''); }
-  take.stream.getTracks().forEach(t => t.stop());
-  try { take.ac && take.ac.close(); } catch (e) { }
+  const link = VO.link; if (!link || !link.on) return;
+  link.on = false;
+  clearInterval(link.timer);
+  if (link.seg) { if (cancel) link.seg.drop = true; segCut(link, link.seg.drop); }
+  link.stream.getTracks().forEach(t => t.stop());
+  try { link.ac && link.ac.close(); } catch (e) { }
+  if (cancel) link.sendAfter = false;
+  voSet(link.inflight ? 'busy' : 'idle');
+  vlinkRender();
+  if (!link.inflight) vlinkFinish(link);
 }
-async function micDone(take, mime) {
-  if (take.done) return; take.done = true;
-  const mine = () => VO.take === take;
-  if (take.cancel) return;
-  if ((take.meter && !take.heardAt) || !take.chunks.length || Date.now() - take.t0 < 400) {
-    if (mine() && VO.state === 'busy') voSet('idle');
-    if (!take.quiet) toast("I didn't hear anything. Press the mic key and try again.");
-    return;
-  }
+function segDone(link, seg, mime) {
+  if (seg.done) return; seg.done = true;
+  const short = !seg.chunks.length || Date.now() - seg.t0 < 400;
+  if (seg.drop || short || (link.meter && !seg.heardAt)) return segSettled(link);
+  link.heardAny = true;
   const ext = /ogg/.test(mime) ? 'ogg' : /mp4/.test(mime) ? 'm4a' : 'webm';
-  const sendNow = !BS || BS.voice_send !== false;
-  try {
-    const d = await api(`/api/voice?send=${sendNow ? 1 : 0}&ext=${ext}`, new Blob(take.chunks, { type: mime || 'audio/webm' }), true);
-    if (!d.ok) toast(d.error || "I couldn't make out the words.", true);
-    else if (d.sent || d.off) { VO.lastVoiceAt = Date.now(); if (d.command) toast('Heard: ' + d.text); setTimeout(pollMessages, 150); setTimeout(pollLive, 300); }
-    else { input.value = (input.value.trim() ? input.value.trim() + ' ' : '') + d.text; grow(); input.focus(); toast('Check the words, then press Enter to send.'); }
-  } catch (e) { toast('Your voice message did not go through: ' + e.message, true); }
-  if (mine() && VO.state === 'busy') voSet('idle');
-  speakNext();
+  link.decoding++; vlinkRender();
+  const req = api(`/api/voice?send=0&ext=${ext}`, new Blob(seg.chunks, { type: mime || 'audio/webm' }), true);
+  link.chain = link.chain.then(() => req.then(d => {   // asked at once, typed in the order you said them
+    if (d && d.ok && d.text) dictate(d.text);
+    else if (d && d.off) toast('Pepa is shut down. Press START first.', true);
+    else if (d && !d.ok && d.error && !/didn.t hear|no speech|nothing/i.test(d.error)) toast(d.error, true);
+  }, e => toast('Voice typing failed: ' + e.message, true))).then(() => { link.decoding--; segSettled(link); });
+}
+function segSettled(link) {   // one phrase is typed (or had nothing in it)
+  link.inflight = Math.max(0, link.inflight - 1);
+  if (VO.link === link && !link.on && VO.state === 'busy' && !link.inflight) voSet('idle');
+  vlinkRender();
+  if (!link.on && !link.inflight) vlinkFinish(link);
+}
+function vlinkFinish(link) {   // the link is closed and every phrase is typed
+  if (link.finished) return; link.finished = true;
+  if (link.sendAfter) { link.sendAfter = false; if (boxHas()) send(); return; }
+  if (!link.heardAny && !link.quiet && !boxHas()) toast("I didn't hear anything. Press the VOICE key and try again.");
+}
+function dictate(text) {   // type it where the cursor is, with a space either side when needed
+  text = String(text || '').replace(/\s+/g, ' ').trim(); if (!text) return;
+  const v = input.value, a = Math.min(input.selectionStart ?? v.length, v.length), b = Math.min(input.selectionEnd ?? v.length, v.length);
+  const before = v.slice(0, a), after = v.slice(b);
+  if (before && !/[\s(\["'“]$/.test(before)) text = ' ' + text;
+  if (after && !/^[\s.,!?;:)\]"'”]/.test(after)) text += ' ';
+  input.setRangeText(text, a, b, 'end');
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  grow(); sendMode();
+  const c = $('composer'); c.classList.remove('vl-in'); void c.offsetWidth; c.classList.add('vl-in');
+  clearTimeout(dictate.t); dictate.t = setTimeout(() => c.classList.remove('vl-in'), 700);
+}
+function vlinkRender() {
+  const el = $('vLink'), link = VO.link;
+  const on = link && link.on, dec = link ? link.decoding : 0;
+  if (!on && !(link && link.inflight)) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false; el.classList.toggle('busy', !on);
+  if (!el.querySelector('.bars')) el.innerHTML = '<span class="st"></span><span class="bars"><i></i><i></i><i></i><i></i><i></i></span><span class="dec"></span><span class="tip"></span>';
+  el.querySelector('.st').textContent = on ? 'VOICE LINK' : 'TYPING';
+  el.querySelector('.bars').style.display = on ? '' : 'none';
+  el.querySelector('.dec').textContent = dec ? '· ' + dec + '…' : '';
+  el.querySelector('.tip').textContent = on ? (link && link.sendAfter ? '· THEN SENDS' : '· ESC STOPS') : '';
+  el.title = on ? (link && link.sendAfter ? 'Sends once your last words are typed in' : 'Talk or type. Esc or the voice key stops listening.') : 'Typing your words into the box';
+  const tip = el.querySelector('.tip'); tip.style.display = '';
+  if (el.scrollWidth > el.clientWidth + 1) tip.style.display = 'none';   // no room: the tip goes, nothing is cut
+}
+function vlinkLevel(lvl) {
+  const bars = $('vLink').querySelectorAll('.bars i'), w = [0.55, 0.85, 1, 0.8, 0.5];
+  bars.forEach((b, i) => b.style.setProperty('--h', Math.min(1, lvl * w[i] * (0.75 + Math.random() * 0.5)).toFixed(2)));
 }
 $('micBtn').onclick = () => { if (VO.state === 'rec') micStop(); else if (VO.state === 'talk') speakStop(); else if (VO.state === 'idle') micStart(); };
+document.addEventListener('keydown', (e) => {   // Ctrl+M: voice typing on / off
+  if (!(e.ctrlKey && !e.shiftKey && !e.altKey && (e.key === 'm' || e.key === 'M')) || !hasFeat('voice') || (S && S.off)) return;
+  e.preventDefault(); $('micBtn').click();
+});
 $('voiceBar').onclick = (e) => { if (!e.target.closest('[data-vx]')) return; if (VO.state === 'rec') micStop(true); else speakStop(); };
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || (VO.state !== 'rec' && VO.state !== 'talk')) return;
@@ -4356,22 +4978,16 @@ function speakBrowser(text, lang) {   // no local voice for this language: use o
 }
 
 /* ---------- two-key message bar (2026-12-08): the send key is also the mic key while the box is empty ---------- */
-const SEND_TIP = { send: 'Send (Enter)', mic: 'Talk to Pepa: press, speak, pause. It sends by itself. (Type something and this key sends it.)',
-  rec: 'Listening. Press to send now (Esc cancels)', busy: 'Turning your words into text…', talk: 'Pepa is speaking. Press to stop her' };
 const boxHas = () => !!input.value.trim() || pending.length > 0;
-function sendMode() {
-  const b = $('sendBtn'), st = VO.state;
-  const mode = st === 'rec' ? 'rec' : st === 'busy' ? 'busy' : boxHas() ? 'send' : st === 'talk' ? 'talk' : hasFeat('voice') ? 'mic' : 'send';
-  if (b.dataset.mode === mode) return;
-  b.dataset.mode = mode; b.title = SEND_TIP[mode]; b.setAttribute('aria-label', SEND_TIP[mode]);
-  if (mode !== 'rec') b.style.removeProperty('--lvl');
-}
+function sendMode() { const b = $('sendBtn'); if (b.dataset.mode !== 'send') { b.dataset.mode = 'send'; b.title = 'Send (Enter)'; b.setAttribute('aria-label', 'Send'); } }
 function sendKey() {
-  if (VO.state === 'rec') return micStop();
-  if (VO.state === 'busy') return;
-  if (boxHas()) return send();
-  if (VO.state === 'talk') return speakStop();
-  if (hasFeat('voice')) return micStart();
+  if (HOLD && !boxHas()) return holdFlush();          // Enter again on an empty box: send the waiting one now
+  const link = VO.link;
+  if (link && (link.on || link.inflight)) {   // still listening or typing: finish the words, then send
+    link.sendAfter = true;
+    if (link.on) micStop(); else vlinkRender();
+    return;
+  }
   send();
 }
 input.addEventListener('input', sendMode);

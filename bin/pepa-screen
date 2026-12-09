@@ -1,0 +1,13 @@
+#!/bin/bash
+# A picture of Pepa's live desktop (display :5, the DESKTOP page) right now (2026-12-09).
+# Prints the JPEG's path. If the desktop is off it prints "desktop is off" and exits 3: it never starts the desktop.
+# Usage: pepa-screen [MAX_SIDE]   (default 1600)
+set -u
+max="${1:-1600}"; case "$max" in ''|*[!0-9]*) max=1600 ;; esac
+[ ! -e "$HOME/pepa/state/desktop-off" ] && [ -S /tmp/.X11-unix/X5 ] && timeout 4 xdpyinfo -display :5 >/dev/null 2>&1 || { echo "desktop is off"; exit 3; }
+dir="$HOME/pepa/state/screens"; mkdir -p "$dir"
+out="$dir/screen-$(date +%Y%m%d-%H%M%S)-$RANDOM.jpg"
+timeout 20 import -display :5 -window root -resize "${max}x${max}>" -quality 78 "jpg:$out" 2>/dev/null
+[ -s "$out" ] || { echo "could not take the picture" >&2; exit 1; }
+ls -1t "$dir"/screen-*.jpg 2>/dev/null | tail -n +41 | xargs -r rm -f   # keep the last 40
+echo "$out"

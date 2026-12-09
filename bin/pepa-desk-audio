@@ -1,0 +1,43 @@
+#!/bin/bash
+# Desktop sound for Kumar's PC (2026-12-09). Apps on Pepa's desktop (:5) play into the null sink pepa_desk, which the
+# Control Room streams to his browser (GET /api/desktop/audio, the 🔊 key on the DESKTOP page). Before this the default
+# sink was pepa_mic, the WhatsApp call microphone, so a desktop sound could leak into a call. pepa_mic, pepa_call and
+# pepa_src (whatsapp/wa-audio.sh) are left as they are; her Google browser stays on pepa_call.
+# Usage: pepa-desk-audio setup|status
+set -u
+sinks() { pactl list short sinks 2>/dev/null | awk '{print $2}'; }
+case "${1:-status}" in
+  setup)
+    pactl info >/dev/null 2>&1 || { echo "PulseAudio is not running" >&2; exit 1; }
+    sinks | grep -qx pepa_desk || pactl load-module module-null-sink sink_name=pepa_desk \
+      sink_properties=device.description=PepaDesktop rate=48000 >/dev/null || exit 1
+    def=$(pactl get-default-sink 2>/dev/null)
+    case "$def" in
+      pepa_desk) ;;
+      pepa_mic|pepa_call|auto_null|"") pactl set-default-sink pepa_desk ;;
+    esac
+    # desktop apps already playing into the call mic move over; Pepa's own voice (paplay -d pepa_mic) stays
+    pactl -f json list sink-inputs 2>/dev/null | python3 -c '
+import json, subprocess, sys
+try:
+    items = json.load(sys.stdin)
+except ValueError:
+    items = []
+sinks = {}
+for line in subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True).stdout.splitlines():
+    f = line.split()
+    if len(f) > 1:
+        sinks[f[0]] = f[1]
+for it in items:
+    props = it.get("properties", {})
+    binary = props.get("application.process.binary", "")
+    if sinks.get(str(it.get("sink"))) == "pepa_mic" and binary not in ("paplay", "pacat", "node", "pw-play"):
+        subprocess.run(["pactl", "move-sink-input", str(it["index"]), "pepa_desk"], capture_output=True)
+' 2>/dev/null
+    echo ok
+    ;;
+  status|*)
+    printf 'default sink: %s\n' "$(pactl get-default-sink 2>/dev/null)"
+    sinks | grep -qx pepa_desk && echo "pepa_desk: present" || echo "pepa_desk: missing"
+    ;;
+esac

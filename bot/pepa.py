@@ -23,7 +23,7 @@ Standard library only.
 
 Test instance (doesn't touch the live bot): PEPA_STATE=/tmp/x PEPA_TELEGRAM=0 PEPA_WEB_PORT=8791 python3 pepa.py
 """
-import hashlib, json, mimetypes, os, re, secrets, select, shutil, signal, subprocess, sys, threading, time, traceback, uuid
+import base64, hashlib, json, mimetypes, os, re, secrets, select, shutil, signal, subprocess, sys, threading, time, traceback, uuid
 import urllib.request, urllib.error, urllib.parse
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # pepa-send loads this file by path
 import pepa_schedule
+import pepa_system
 
 HOME = Path.home()
 ROOT = HOME / "pepa"
@@ -80,7 +81,7 @@ def brain_env():
 STT = str(HOME / ".local/bin/sinhala-local-stt")
 WA_URL = os.environ.get("PEPA_WA_URL", "http://127.0.0.1:8792")   # WhatsApp bridge (~/pepa/whatsapp/bridge.js, pepa-wa.service)
 WA_TOKEN_FILE = ROOT / "secrets" / "wa-token"
-DESKTOP = ROOT / "bin" / "pepa-desktop.sh"
+DESKTOP = Path(os.environ.get("PEPA_DESKTOP_SCRIPT") or ROOT / "bin" / "pepa-desktop.sh")  # override only for test instances
 WEB_HOST = os.environ.get("PEPA_WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("PEPA_WEB_PORT", "8790"))
 API = f"https://api.telegram.org/bot{TOKEN}"
@@ -120,7 +121,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 ADVISORS = ("off", "fable", "opus", "sonnet")
 WF_SIZES = ("small", "medium", "large")
 UC_WORD = re.compile(r"(?i)\bultracode\b")  # the word in one of Kumar's messages = ultracode for that job only
-FEATURES = ("voice", "ultracode", "power", "workcard")  # what this bot can do, so a newer page can hide what an older bot can't
+FEATURES = ("voice", "ultracode", "power", "workcard", "look", "queuepush", "desksound", "system", "sysend")  # what this bot can do, so a newer page can hide what an older bot can't
 GEMINI_MODELS = ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview",
                  "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3.5-flash"]  # names known to Gemini CLI 0.72
 
@@ -1602,6 +1603,7 @@ def stop_job():
         job["cancel"] = None
     save_queue()
     stop_side_job()
+    stop_pushed()
     if proc and proc.poll() is None:
         job["stopped"] = True
         kill_proc(proc)
@@ -2032,7 +2034,9 @@ def handle_batch(body, source):
         report_dropped(lost, source)
     log(f"busy message: {kind}{' (other job)' if d.get('target') == 'other' else ''}"
         f"{' parallel' if d.get('parallel') else ''}: {one_line(body, 80)}")
-    if kind == "chat":
+    if kind == "chat" and (d.get("look") is True or d.get("show") is True):
+        look_reply(body, source, d, show=d.get("show") is True, pend=pend)
+    elif kind == "chat":
         say(reply, source=source, kind="quick")
     elif kind == "unclear":
         pending_q.update(body=body, source=source, question=reply, t=time.time())
@@ -2087,6 +2091,9 @@ def triage_context(pend, helpers=None):
                  + ("\n".join(helper_line(h) for h in hs[-10:]) if hs else "- none"))
     if job["queue"]:
         lines.append("Waiting in her queue: " + " | ".join(one_line(q[0], 100) for q in job["queue"][:5]))
+    if pushed:
+        lines.append("Tasks Kumar pushed out of the queue, running now in their own helper runs next to the job: "
+                     + " | ".join(f"{one_line(r['task'], 100)} (since {r['started'][11:16]})" for r in list(pushed.values())))
     if pend:
         lines.append(f"Pepa asked Kumar earlier: \"{pend['question']}\" about his message: \"{pend['body'][:600]}\". "
                      "He hasn't answered yet.")
@@ -2134,12 +2141,18 @@ def triage(text, pend=None, stop=False):
            "the light of this answer (the kind is what that earlier message turns out to be).\n" if pend else "") +
         ("His message is a plain stop. It is never \"chat\", \"new\" or \"change\": answer \"cancel\" (one helper, or "
            "the whole job) or \"unclear\".\n" if stop else "") +
+        "Separately, \"look\": true when answering needs a look at Pepa's live desktop screen (her own Linux desktop, "
+        "the DESKTOP page of her Control Room): he asks what is on it, \"what is this?\" / \"can you see this?\" / \"can you "
+        "do this?\" with nothing attached and nothing in the recent chat it could mean, what she is doing on her screen, or "
+        "how something on it looks. \"show\": true only when he asks to SEE it (\"show me what you're doing\", \"send a "
+        "screenshot\", \"let me see\"); never send a picture he didn't ask for. With look or show the kind is \"chat\" "
+        "and the reply can be a short placeholder: a second step looks at the screen and writes the answer.\n"
         "\nThe reply: ONE short line in the language Kumar used (Sinhala if he wrote Sinhala), saying what Pepa decided, "
         "e.g. \"Got it, stopping and redoing the voice with your change\", \"Okay, stopping the video\", \"Added to the "
         "queue, after the current video\", \"Doing that alongside the video\". Name the job briefly. No promises about "
         "timing.\n\nAnswer ONLY with JSON: {\"kind\": \"change|cancel|chat|new|unclear\", \"target\": \"current|other\", "
         "\"helper\": number or null, \"parallel\": true|false, \"clear_queue\": true|false, \"uses_pending\": true|false, "
-        "\"reply\": \"...\"}\n(\"target\" is \"helper\" only with \"cancel\".)"
+        "\"look\": true|false, \"show\": true|false, \"reply\": \"...\"}\n(\"target\" is \"helper\" only with \"cancel\".)"
     )
     try:
         r = subprocess.run([CLAUDE, "-p", "--output-format", "json", "--model", settings()["side_model"], "--tools", "",
@@ -2160,6 +2173,95 @@ def triage(text, pend=None, stop=False):
     except Exception as e:
         log("triage failed:", repr(e)[:300])
         return None
+
+
+# ---------------- a look at Pepa's desktop for quick answers (2026-12-09) ----------------
+# Kumar: "chat need to be able to see the desktop if i say something like what is this or can you do this ... also if i
+# ask can you show me what you doing it should be able to show me only if possible not forcefully". The desktop is her
+# own screen :5 (the DESKTOP page); his Windows screen is out of reach from WSL. It is never started for a look.
+SCREENS = STATE_DIR / "screens"
+
+
+def desktop_live():
+    """Her desktop (:5) is on right now. Turned off by Kumar = off, even though her browser keeps a bare screen there."""
+    if (Path(os.environ.get("PEPA_DESKTOP_STATE") or STATE_DIR) / "desktop-off").exists():
+        return False
+    if not Path("/tmp/.X11-unix/X5").exists():
+        return False
+    try:
+        return subprocess.run(["xdpyinfo", "-display", ":5"], capture_output=True, timeout=4).returncode == 0
+    except Exception:
+        return False
+
+
+def screen_grab(max_side=1600):
+    """A JPEG of Pepa's desktop right now (state/screens/), or None if the desktop is off."""
+    if not desktop_live():
+        return None
+    SCREENS.mkdir(parents=True, exist_ok=True)
+    out = SCREENS / f"screen-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}.jpg"
+    try:
+        subprocess.run(["import", "-display", ":5", "-window", "root", "-resize", f"{max_side}x{max_side}>",
+                        "-quality", "78", f"jpg:{out}"], capture_output=True, timeout=20)
+    except Exception:
+        return None
+    if not out.is_file() or out.stat().st_size < 1000:
+        return None
+    for old in sorted(SCREENS.glob("screen-*.jpg"))[:-40]:  # keep the last 40
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return out
+
+
+def look_answer(text, img, pend=None):
+    """The quick model answers Kumar's message with a picture of the desktop in front of it."""
+    prompt = ("You answer for Agent Pepa (she/her), Kumar's personal AI assistant, while she is busy on a job. The picture "
+              "is her live desktop right now: her own Linux desktop inside his PC, the one on the DESKTOP page of her Control "
+              "Room (not his Windows screen). Answer his message from what you see, in 1-3 short sentences, in the language "
+              "he used. Say what is actually on the screen and don't guess what you can't see. If WhatsApp is open on it, "
+              "just say it is open: don't read out its chats unless he asks about them, and don't mention this rule. Only "
+              "talk about the screen: don't promise or claim any other action (queueing, starting or stopping work). Plain "
+              "text, no JSON.\n\n" + triage_context(pend) +
+              f"\n\nKumar's message:\n<<<\n{text}\n>>>")
+    msg = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                     "data": base64.b64encode(img.read_bytes()).decode()}},
+        {"type": "text", "text": prompt}]}}
+    r = subprocess.run([CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                        "--model", settings()["side_model"], "--tools", "", "--no-session-persistence"],
+                       input=json.dumps(msg) + "\n", capture_output=True, text=True, timeout=120, cwd=STATE_DIR)
+    res = None
+    for line in r.stdout.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "result":
+            res = e
+    if not res or res.get("is_error"):
+        raise ValueError(str((res or {}).get("result") or r.stderr[-200:])[:200])
+    record_usage("quick", "claude", text, res)
+    return (res.get("result") or "").strip()
+
+
+def look_reply(body, source, d, show=False, pend=None):
+    img = screen_grab()
+    if not img:
+        say("My desktop is off right now, so there's nothing on it to " + ("show you." if show else "look at."),
+            source=source, kind="quick")
+        return
+    try:
+        ans = look_answer(body, img, pend)
+    except Exception as e:
+        log("look at the desktop failed:", repr(e)[:300])
+        ans = ""
+    log(f"quick look at the desktop{' (shown)' if show else ''}: {one_line(body, 80)}")
+    if show:
+        say(ans or "Here's my desktop right now.", files=[str(img)], source=source, kind="quick")
+    else:
+        say(ans or "I couldn't look at my screen just now. Ask me again in a moment.", source=source, kind="quick")
 
 
 def change_job(text, source, reply):
@@ -2815,6 +2917,7 @@ def voice_take(clip, send=True):
         return {"ok": False, "error": "I didn't catch any words. Try again, a bit closer to the mic."}
     res = {"ok": True, "text": text, "lang": out.get("lang"), "seconds": secs, "took": took, "sent": False}
     if not send:
+        clip.unlink(missing_ok=True)
         return res
     if is_off():  # shut down while this clip was being turned into text
         return {"ok": False, "off": True, "error": "Pepa is shut down. Press START first."}
@@ -2886,7 +2989,8 @@ def status():
             "source": job["source"], "queued": len(job["queue"]), "queue": [q[0][:200] for q in job["queue"]],
             "queue_items": queue_items(),
             "side": side["busy"] > 0 or side_job["task"] is not None,
-            "idle": job["task"] is None and side_job["task"] is None and not inbox["items"] and not inbox["working"],
+            "idle": job["task"] is None and side_job["task"] is None and not inbox["items"] and not inbox["working"] and not pushed,
+            "pushed": pushed_view(),
             "session": state.get("session_id"), "model": s["main_model"],
             "side_model": s["side_model"], "provider": job.get("provider") or "claude",
             "context": ctxs, "telegram": telegram_enabled(), "can_resume_fallback": bool(job.get("last_failed")),
@@ -3690,7 +3794,70 @@ def toolkit_post(path, data):
 
 
 # ---------------- desktop (TigerVNC + noVNC) ----------------
+# ---------------- desktop sound on Kumar's PC (2026-12-09) ----------------
+# Kumar: "the desktop sound isnt come out for the my windows pc". Desktop apps now play into the sink pepa_desk
+# (bin/pepa-desk-audio makes it the default instead of pepa_mic, which is the WhatsApp call microphone). Her Google
+# browser stays on pepa_call (calls need that); while someone listens and no call is on, a loopback copies it into
+# pepa_desk too. GET /api/desktop/audio streams pepa_desk as raw 48 kHz stereo s16le; the page plays it.
+DESK_AUDIO = ROOT / "bin" / "pepa-desk-audio"
+_da = {"n": 0, "loop": None, "watch": False, "lock": threading.Lock()}
+
+
+def _da_loop(on):
+    if on and _da["loop"] is None:
+        try:  # a loopback left by a bot that died mid-stream
+            out = subprocess.run(["pactl", "list", "short", "modules"], capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                if "module-loopback" in line and "sink=pepa_desk" in line:
+                    subprocess.run(["pactl", "unload-module", line.split()[0]], capture_output=True, timeout=5)
+            r = subprocess.run(["pactl", "load-module", "module-loopback", "source=pepa_call.monitor", "sink=pepa_desk",
+                                "latency_msec=40", "source_dont_move=true", "sink_dont_move=true"],
+                               capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip().isdigit():
+                _da["loop"] = r.stdout.strip()
+        except Exception:
+            log("desktop sound loopback failed:", traceback.format_exc()[-300:])
+    elif not on and _da["loop"] is not None:
+        subprocess.run(["pactl", "unload-module", _da["loop"]], capture_output=True, timeout=10)
+        _da["loop"] = None
+
+
+def _da_watch():
+    while True:
+        with _da["lock"]:
+            if _da["n"] <= 0:
+                _da_loop(False)
+                _da["watch"] = False
+                return
+        call = bool((wa_call("/status", timeout=3) or {}).get("call")) if settings().get("whatsapp", True) else False
+        with _da["lock"]:
+            if _da["n"] > 0:
+                _da_loop(not call)  # during a WhatsApp call her browser carries the call: don't play it on the PC
+        time.sleep(2)
+
+
+def desk_audio_open():
+    try:
+        if subprocess.run([str(DESK_AUDIO), "setup"], capture_output=True, timeout=20).returncode != 0:
+            return False
+    except Exception:
+        return False
+    with _da["lock"]:
+        _da["n"] += 1
+        if not _da["watch"]:
+            _da["watch"] = True
+            threading.Thread(target=_da_watch, daemon=True).start()
+    return True
+
+
+def desk_audio_close():
+    with _da["lock"]:
+        _da["n"] = max(0, _da["n"] - 1)
+
+
 def desktop(action):
+    if action in ("stop", "off"):  # Kumar turned the desktop off: an old-style screen takes the browser with it (not an attack)
+        zena["desk_off"] = time.time()
     try:
         r = subprocess.run([str(DESKTOP), action], capture_output=True, text=True, timeout=60)
         out = (r.stdout or "").strip().splitlines()
@@ -3698,6 +3865,57 @@ def desktop(action):
     except Exception as e:
         info = {"running": False, "error": str(e)[:300]}
     return info
+
+
+def system_end(targets, force=False):
+    """END TASK on the SYSTEM page (system_end (2026-12-09)). Each [pid, start] is checked again here (same process,
+    Kumar's own, not the bot) and stopped the way its part is meant to stop (pepa_system.route)."""
+    done, refused, gone, terms, acted = [], [], [], [], set()
+    for t in list(targets or [])[:60]:
+        try:
+            pid, start = int(t[0]), int(t[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        p = pepa_system.resolve(pid, start)
+        if not p:
+            gone.append(pid)
+            continue
+        kind = p["end"]
+        if not kind:
+            refused.append({"pid": pid, "what": p["what"], "why": p["why"]})
+            continue
+        key = kind if kind != "term" else f"term:{pid}"
+        if key in acted:
+            done.append(pid)
+            continue
+        try:
+            if kind.startswith("job:"):
+                jid = kind[4:]
+                if not JOB_ID_RE.match(jid):
+                    raise ValueError("odd job id")
+                subprocess.run([str(PEPA_JOB), "stop", jid], capture_output=True, text=True, timeout=90,
+                               env={**os.environ, "PEPA_STATE": str(STATE_DIR)})
+                _bg_cache["t"] = 0
+            elif kind.startswith("unit:"):
+                subprocess.run(["systemctl", "--user", "stop", kind[5:]], capture_output=True, text=True, timeout=60)
+            elif kind == "desktop":
+                desktop("off")
+            else:
+                os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+                terms.append((pid, start))
+        except Exception as e:
+            refused.append({"pid": pid, "what": p["what"], "why": f"Couldn't stop it: {e}"[:200]})
+            continue
+        acted.add(key)
+        done.append(pid)
+    end = time.time() + 3
+    while terms and time.time() < end:
+        if not any(pepa_system.alive(*x) for x in terms):
+            break
+        time.sleep(0.2)
+    left = [pid for pid, start in terms if pepa_system.alive(pid, start)]
+    log("system page: END", ("(force) " if force else "") + f"done={done} left={left} refused={[r['pid'] for r in refused]}")
+    return {"ok": bool(done) and not left, "done": done, "left": left, "refused": refused, "gone": gone}
 
 
 # ---------------- background jobs (pepa-job) + auto-resume ----------------
@@ -3924,6 +4142,116 @@ def queue_remove(numbers=None, text=None, by=None):
     return gone
 
 
+# ---------------- pushed tasks (2026-12-09) ----------------
+# Kumar: "in queue it need to be able to force push the queued task to a sub agent". The page's ⇉ key takes a waiting
+# task out of the queue and starts it NOW in its own run of Pepa (main model and effort), next to the main job. Unlike
+# the quick helper run it may do the whole task (no NEEDS_QUEUE, no 20-minute cap). /stop and SHUT DOWN stop it too;
+# a restart puts it back at the front of the queue.
+pushed = {}          # id -> {"id", "task", "source", "started", "meta", "proc", "stopped"}
+PUSH_MAX = 3
+PUSH_TIMEOUT = 4 * 3600
+
+
+def pushed_view():
+    return [{"id": r["id"], "task": r["task"][:500], "source": r["source"], "started": r["started"]} for r in list(pushed.values())]
+
+
+def save_pushed():
+    state["pushed"] = [{"id": r["id"], "task": r["task"], "source": r["source"], "started": r["started"], "meta": r.get("meta") or {}}
+                       for r in list(pushed.values())]
+    save_state()
+
+
+def queue_push(n, text):
+    """Start waiting task n now in a helper run. Returns (code, message): 200 started, 409 the queue moved, 429 full."""
+    if is_off():
+        return 409, OFF_LINE
+    with lock:
+        if len(pushed) >= PUSH_MAX:
+            return 429, f"{PUSH_MAX} pushed tasks are already running. Wait for one to finish."
+        if not (1 <= n <= len(job["queue"]) and (not text or job["queue"][n - 1][0].startswith(text))):
+            return 409, "The queue just moved, so nothing was pushed. Look again and retry."
+        it = job["queue"].pop(n - 1)
+        save_queue()
+        rec = {"id": secrets.token_hex(3), "task": it[0], "source": it[1] if it[1] in HEADERS else "web", "started": now_iso(),
+               "meta": it[3] if len(it) > 3 and isinstance(it[3], dict) else {}, "proc": None, "stopped": False}
+        pushed[rec["id"]] = rec
+        save_pushed()
+    threading.Thread(target=run_pushed, args=(rec,), daemon=True).start()
+    log("queue: pushed to a helper run:", one_line(rec["task"], 100))
+    say(f"Starting this now in a helper run, next to my current job: \"{one_line(rec['task'], 160)}\"", source=rec["source"], role="system")
+    return 200, "ok"
+
+
+def stop_pushed(pid=None):
+    n = 0
+    for r in list(pushed.values()):
+        if pid and r["id"] != pid:
+            continue
+        r["stopped"] = True
+        proc = r.get("proc")
+        if proc and proc.poll() is None:
+            kill_proc(proc)
+        n += 1
+    return n
+
+
+def run_pushed(rec):
+    s = settings()
+    body, source = rec["task"], rec["source"]
+    head = HEADERS[source].format(t=datetime.now().strftime("%Y-%m-%d %H:%M"))
+    if (rec.get("meta") or {}).get("scheduled"):
+        head = (f"[Scheduled task, set earlier for Kumar. It is {datetime.now():%Y-%m-%d %H:%M} Asia/Colombo now. Your reply "
+                f"goes to him on {source}. Running on a schedule doesn't widen your red lines.]")
+    prompt = (f"{head}\n[Helper run: Kumar took this task out of your queue and told you to start it NOW, in a second run of "
+              f"you that works alongside your main job (still going: \"{one_line(job['task'] or 'nothing right now', 300)}\"). "
+              "Do the whole task and answer Kumar. Don't touch the main job's files, windows or background jobs, and don't "
+              "edit or restart your own bot. The GPU, the desktop and the browser are shared with the main job: use them if "
+              "this task needs them, but never close or stop what the main job has open or running.]\n" + body)
+    cmd = [CLAUDE, "-p", "--output-format", "json", "--model", s["main_model"], "--dangerously-skip-permissions",
+           "--add-dir", str(HOME), "--no-session-persistence", "--effort", s.get("effort") or "high",
+           "--settings", json.dumps({"advisorModel": "off"})] + toolkit_args(s)
+    env = {**brain_env(), "PEPA_SOURCE": source, "PEPA_TASK": ("[helper] " + body)[:300]}
+    reply, res = "", None
+    try:
+        proc = subprocess.Popen(cmd, cwd=WORKSPACE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, start_new_session=True, env=env)
+        rec["proc"] = proc
+        if rec["stopped"]:
+            kill_proc(proc)
+        try:
+            out, _ = proc.communicate(prompt, timeout=PUSH_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            kill_proc(proc)
+            out = ""
+        try:
+            res = json.loads(out)
+            record_usage("helper", "claude", body, res)
+            reply = (res.get("result") or "").strip() if not res.get("is_error") else ""
+        except Exception:
+            reply = ""
+        if rec["stopped"]:
+            say(f"Stopped the pushed task: \"{one_line(body, 120)}\"", source=source, role="system")
+        elif reply:
+            deliver(reply, source)
+            notes = state.setdefault("side_notes", [])
+            notes.append(f"- {datetime.now():%H:%M} Kumar pushed this out of your queue to a helper run of you: "
+                         f"{one_line(body, 300)} -> it answered: {one_line(reply, 400)}")
+            del notes[:-10]
+            save_state()
+        else:
+            say(queue_or_start(body, source, "The pushed task didn't work out in its helper run, so it's back in the queue.",
+                               front=True, via=None) or "The pushed task didn't work out in its helper run, so I'm doing it now.",
+                source=source, kind="quick")
+    except Exception:
+        log("pushed task failed:", traceback.format_exc()[-600:])
+        say(queue_or_start(body, source, "The pushed task didn't start, so it's back in the queue.", front=True, via=None)
+            or "The pushed task didn't start, so I'm doing it now.", source=source, kind="quick")
+    finally:
+        pushed.pop(rec["id"], None)
+        save_pushed()
+
+
 def queue_dropped(items):
     """Kumar took waiting work out of the queue himself. Pepa's main session never saw it (it only meets a queued
     message when its turn comes), so keep a note for her next prompt (queue_notes)."""
@@ -4109,6 +4437,8 @@ def zena_scan():
         elif st_ == "failed" or (st_ in ("inactive", "deactivating") and zena["svc_seen"].get(unit)):
             if unit == "pepa-wa.service" and not s.get("whatsapp", True):
                 continue
+            if unit == "pepa-browser.service" and time.time() - zena.get("desk_off", 0) < 120:
+                continue  # closed by Kumar turning the desktop off; pepa-wa brings it back (alarm only if it doesn't)
             add("service", "service-" + unit, f"Service down: {name}", f"{unit} is {st_}.",
                 "when the service is running again", None, {"label": "OPEN DESKTOP", "href": "#desktop"})
     if zena["net_fail"] >= 3:
@@ -4223,6 +4553,7 @@ def bg_watch():
 def resume_after_restart():
     """The bot stopped mid-job (crash, restart, PC closed): pick the job and the queue back up."""
     rj, q = state.pop("running_job", None), state.pop("queue", None) or []
+    cut = state.pop("pushed", None) or []
     save_state()
     items = []
     if rj and rj.get("body"):
@@ -4246,6 +4577,12 @@ def resume_after_restart():
                     "stopped. Don't redo finished work.]")
             items.append((rj["body"] + note, src, None, {**(rj.get("meta") or {}), "resumes": rj.get("resumes", 0) + 1,
                                                        "orig": rj["body"]}))
+    for pj in cut:
+        if isinstance(pj, dict) and pj.get("task"):
+            src = pj.get("source") if pj.get("source") in HEADERS else "web"
+            say(f"A task you pushed to a helper run was cut off when I restarted, so it's back in my queue: "
+                f"{one_line(pj['task'], 140)}", source=src, role="system")
+            items.append((pj["task"], src, None, pj.get("meta") or {}))
     for it in q:
         if isinstance(it, list) and it and it[0]:
             items.append((it[0], it[1] if it[1] in HEADERS else "telegram", it[2] if len(it) > 2 else None,
@@ -4544,6 +4881,42 @@ class Web(BaseHTTPRequestHandler):
                     return
                 left -= len(chunk)
 
+    def _desk_audio(self):
+        """The desktop's sound, live: raw 48 kHz stereo s16le until the page lets go."""
+        if self.headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
+            return self._send(403, {"error": "forbidden"})
+        if not desktop_live():
+            return self._send(409, {"error": "The desktop is off."})
+        if not desk_audio_open():
+            return self._send(503, {"error": "The desktop's sound isn't ready."})
+        proc = None
+        try:
+            proc = subprocess.Popen(["parec", "-d", "pepa_desk.monitor", "--raw", "--format=s16le", "--rate=48000",
+                                     "--channels=2", "--latency-msec=40"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Audio", "s16le; rate=48000; channels=2")
+            self.end_headers()
+            self.close_connection = True
+            fd = proc.stdout.fileno()
+            while True:
+                chunk = os.read(fd, 7680)  # 40 ms
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            if proc:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            desk_audio_close()
+
     def _local_only(self):
         host = (self.headers.get("Host") or "").split(":")[0]
         if host not in ("localhost", "127.0.0.1"):  # blocks DNS-rebinding tricks
@@ -4606,6 +4979,15 @@ class Web(BaseHTTPRequestHandler):
                                         "started": STARTED, "log": LOG_FILE.read_text()[-2500:] if LOG_FILE.exists() else ""})
             if u.path == "/api/desktop":
                 return self._send(200, desktop("status"))
+            if u.path == "/api/desktop/audio":
+                return self._desk_audio()
+            if u.path == "/api/system":
+                return self._send(200, pepa_system.report(JOBS_DIR))
+            if u.path == "/api/system/folder":
+                try:
+                    return self._send(200, pepa_system.folder(g("path", "~")))
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
             if u.path == "/api/schedules":
                 return self._send(200, {"items": schedule_view()})
             if u.path == "/api/jobs":
@@ -4659,7 +5041,7 @@ class Web(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": False, "disabled": True})
             threading.Thread(target=handle_whatsapp, args=(data,), daemon=True).start()
             return self._send(200, {"ok": True})
-        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs", "/api/schedules", "/api/queue", "/api/power", "/api/voice", "/api/tts"))
+        strict = u.path.startswith(("/api/files", "/api/settings", "/api/desktop", "/api/skills", "/api/programs", "/api/mcp", "/api/tools", "/api/jobs", "/api/schedules", "/api/queue", "/api/power", "/api/voice", "/api/tts", "/api/system"))
         if not self._same_origin(strict):
             return
         n = int(self.headers.get("Content-Length") or 0)
@@ -4720,7 +5102,7 @@ class Web(BaseHTTPRequestHandler):
                 if not wav:
                     return self._send(200, {"ok": False, "reason": words, "text": tts_clean(str(data.get("text") or "")[:8000])})
                 return self._send_file(wav)
-            if is_off() and u.path in ("/api/desktop/start", "/api/mcp/test"):
+            if is_off() and u.path in ("/api/desktop/start", "/api/desktop/screen", "/api/mcp/test"):
                 return self._send(409, {"error": "Pepa is shut down. Press START first.", "off": True})
             if u.path == "/api/send":
                 text = (data.get("text") or "").strip()
@@ -4746,6 +5128,17 @@ class Web(BaseHTTPRequestHandler):
             if u.path == "/api/compact":
                 command(("/compact " + (data.get("instructions") or "")).strip(), "web")
                 return self._send(200, {"ok": True})
+            if u.path == "/api/queue/push":  # ⇉ on a waiting task: start it now in a helper run
+                n = int(data.get("n") or 0) if str(data.get("n") or "").isdigit() else 0
+                code, msg = queue_push(n, data.get("text") if isinstance(data.get("text"), str) else None)
+                return self._send(code, {"ok": code == 200, "error": None if code == 200 else msg, **queue_view()})
+            if u.path == "/api/queue/push/stop":
+                return self._send(200, {"stopped": stop_pushed(str(data.get("id") or "") or "-")})
+            if u.path == "/api/system/rescan":
+                pepa_system.forget_folders()
+                return self._send(200, {"storage": pepa_system.storage(rescan=True)})
+            if u.path == "/api/system/end":
+                return self._send(200, system_end(data.get("targets"), bool(data.get("force"))))
             if u.path in ("/api/queue/remove", "/api/queue/clear"):
                 nums, text = None, None
                 by = "kumar" if data.get("by") == "kumar" else None  # the page says so; bin/pepa-queue (Pepa) doesn't
@@ -4813,8 +5206,10 @@ class Web(BaseHTTPRequestHandler):
                 return self._send(200, toolkit_post(u.path, data))
             if u.path == "/api/desktop/start":
                 return self._send(200, desktop("start"))
-            if u.path == "/api/desktop/stop":
-                return self._send(200, desktop("stop"))
+            if u.path == "/api/desktop/stop":  # the STOP key: off until START (her browser keeps a bare screen)
+                return self._send(200, desktop("off"))
+            if u.path == "/api/desktop/screen":  # her Google browser starting: the screen, the desktop only if not off
+                return self._send(200, desktop("screen"))
             if u.path == "/api/files/mkdir":
                 folder, writable = storage_path(data.get("root", "storage"), data.get("path"))
                 if not writable:

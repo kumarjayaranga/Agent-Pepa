@@ -34,8 +34,8 @@ else:
 
 # ---------- what goes in ----------
 FILES = [
-    "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bin/pepa-schedule", "bin/pepa-backup", "bin/pepa-queue", "bin/pepa-feedback-hook",
-    "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-down.sh",
+    "bot/pepa.py", "bot/pepa-send", "bot/pepa_schedule.py", "bot/pepa_system.py", "bin/pepa-desk-audio", "bin/pepa-screen", "bin/pepa-schedule", "bin/pepa-backup", "bin/pepa-queue", "bin/pepa-feedback-hook",
+    "bin/pepa-browser", "bin/pepa-browser-run.sh", "bin/pepa-call", "bin/pepa-desktop.sh", "bin/pepa-xstartup-hold", "bin/pepa-down.sh",
     "bin/pepa-gui", "bin/pepa-job", "bin/pepa-restart", "bin/pepa-up.sh", "bin/pepa-xstartup", "bin/relink.py",
     "bin/pepa-export", "bin/pepa-llm", "bin/pepa-blend-live", "bin/pepa-blend-live.py", "bin/pepa-web-live",
     "whatsapp/bridge.js", "whatsapp/package.json", "whatsapp/package-lock.json", "whatsapp/stt-worker.py",
